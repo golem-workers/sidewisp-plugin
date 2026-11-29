@@ -15,3 +15,10 @@ test('owner opt-in awaits asynchronous probes and native grant before installing
  await assert.rejects(enableNativeManagement({...options,verifyNativeAccess:async()=>{throw Error('native_authorization_required');}}),/native_authorization_required/);
  assert.equal(installs,1);assert.equal(JSON.parse(await readFile(path.join(stateDir,'sidewisp/native-management.json'))).enabled,false);
 });
+
+test('native management tool graph supports the native synchronous ESM loader',async()=>{
+ const {execFileSync}=await import('node:child_process');
+ const modulePath=new URL('../src/adapters/openclaw/management-tool.js',import.meta.url).pathname;
+ const result=execFileSync(process.execPath,['-e','const module = require(process.argv[1]); if (typeof module.registerNativeManagementTool !== "function") process.exit(1);',modulePath],{encoding:'utf8'});
+ assert.equal(result,'');
+});

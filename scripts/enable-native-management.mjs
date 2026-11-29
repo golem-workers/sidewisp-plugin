@@ -28,6 +28,7 @@ export async function enableNativeManagement({stateDir,endpoint,enabled,environm
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
  const args=process.argv.slice(2);if(args.length!==2||!['--enable','--disable'].includes(args[1]))throw Error('USAGE_ENDPOINT_ENABLE_OR_DISABLE_REQUIRED');
- try{console.log(JSON.stringify(await enableNativeManagement({stateDir:process.env.OPENCLAW_STATE_DIR,endpoint:args[0],enabled:args[1]==='--enable'})));}
- catch{console.error(JSON.stringify({error:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;}
+ enableNativeManagement({stateDir:process.env.OPENCLAW_STATE_DIR,endpoint:args[0],enabled:args[1]==='--enable'})
+  .then(result=>console.log(JSON.stringify(result)))
+  .catch(()=>{console.error(JSON.stringify({error:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;});
 }
