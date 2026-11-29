@@ -1,0 +1,147 @@
+import {inverseConfigPatch,configArrayReplacePaths,fieldAt,createdConfigGuardsMatch} from './native-config-plan.js';
+import { isDeepStrictEqual } from 'node:util';
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { RUNTIME_OPERATIONS, validateRuntimeOperation, sanitizeRuntimeResult } from './native-catalog.js';
+import { coldActivateOpenClaw, startStoppedOpenClaw } from '../../scripts/cold-activate-openclaw.mjs';
+const roots=['agents','models','session','messages','cron','skills','channels'];
+const json=value=>typeof value==='string'?JSON.parse(value):value;
+const matches=(current,patch)=>Object.entries(patch).every(([key,value])=>value===null ? current?.[key]===undefined || current?.[key]===null : value && typeof value==='object' && !Array.isArray(value) ? Object.keys(value).length?matches(current?.[key],value):Boolean(current?.[key]&&typeof current[key]==='object'&&!Array.isArray(current[key])&&!Object.keys(current[key]).length) : isDeepStrictEqual(current?.[key],value));
+export function assertNativeProfile(status,{stateDir,configPath}) {
+  const same=(a,b)=>{try{return path.isAbsolute(a??'')&&path.isAbsolute(b??'')&&realpathSync(a)===realpathSync(b);}catch{return false;}};
+  const service=status?.service,env=service?.command?.environment;
+  if(service?.loaded!==true||service.targetRole==='diagnostic-only'||status.config?.mismatch===true||!same(status.config?.daemon?.path,configPath)||!same(env?.OPENCLAW_STATE_DIR??path.dirname(status.config?.daemon?.path??''),stateDir)||(env?.OPENCLAW_CONFIG_PATH&&!same(env.OPENCLAW_CONFIG_PATH,configPath)))throw Error('managed_active_profile_required');
+  return service;
+}
+export function createNativeExecutor({run,callGateway,stateDir,configPath,saveDesiredState=async()=>{},readDesiredState=async()=>null,backupStore,nativeLogin,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}) {
+  const rpc=async(method,params={})=>json(await callGateway(method,params));
+  const status=async()=>json(await run(['gateway','status','--no-probe','--json']));
+  return async function execute(request,{operationId,ownerId}={}) {
+    const {operation,params}=validateRuntimeOperation(request.operation,request.params),spec=RUNTIME_OPERATIONS[operation];
+    if(nativeLogin?.isBusy()&&spec.transport!=='provider-auth')throw Error('native_auth_session_in_progress');
+    if(spec.transport==='provider-auth'){if(!nativeLogin)throw Error('native_gateway_sdk_unavailable');return nativeLogin.execute(operation,params,{ownerId});}
+    // Verify the exact managed profile before every native operation, including
+    // reads. A detached manager never guesses another/default Gateway target.
+    const beforeStatus=await status();const service=assertNativeProfile(beforeStatus,{stateDir,configPath});
+    if(operation==='provider_auth_options') {
+      const status=await rpc('models.authStatus',params);
+      return {providers:(status.providerCapabilities??[]).map(provider=>({provider:provider.provider??provider.id,loginOptions:(provider.loginOptions??[]).map(option=>({id:option.id,label:option.label,kind:option.kind,...(option.requiresSetup!==undefined?{requiresSetup:option.requiresSetup}:{})}))})),available:!status.unavailable&&status.status!=='unavailable'};
+    }
+    if(spec.transport==='inventory')return {platform:process.platform,declaredOperations:Object.keys(RUNTIME_OPERATIONS),nativeVersion:String(await run(['--version'])).trim(),capabilityNote:'Declared operations are checked by this exact native host at execution; missing methods or authority are never bypassed.',gateway:sanitizeRuntimeResult(beforeStatus),agents:await rpc('agents.list'),models:await rpc('models.list',{preparedOnly:true}),plugins:json(await run(['plugins','list','--json'])),secretInput:'host environment SecretRefs; native provider login when required'};
+    if(spec.transport==='config-read') {
+      const current=await rpc('config.get');
+      return {baseHash:current.hash,configRevisionHash:current.configRevisionHash,appliedConfigHash:current.appliedConfigHash,settings:Object.fromEntries(roots.filter(key=>current.config?.[key]!==undefined).map(key=>[key,current.config[key]])),secretsRedacted:true};
+    }
+    if(spec.transport==='lifecycle') {
+      if(operation==='gateway_start') {
+        // A deliberate stop is durable across manager maintenance and reboot.
+        await saveDesiredState('running');
+        const started=await startStoppedOpenClaw({run:argv=>run(argv),stateDir,configPath,prepare:async()=>{}});
+        if(!started && service.runtime?.status!=='running')throw Error('gateway_start_unverified');
+        const after=await status();assertNativeProfile(after,{stateDir,configPath});
+        if(after.service.runtime?.status!=='running')throw Error('gateway_start_unverified');
+        await rpc('agents.list');await saveDesiredState('running');return {status:'running',verified:true};
+      }
+      if(operation==='gateway_restart') {
+        await coldActivateOpenClaw({run:argv=>run(argv),stateDir,configPath,sleep});
+        await rpc('agents.list');const after=await status();assertNativeProfile(after,{stateDir,configPath});
+        if(after.service.runtime?.status!=='running')throw Error('gateway_restart_unverified');
+        return {status:'running',verified:true};
+      }
+      if(service.runtime?.status==='stopped'){await saveDesiredState('stopped');return {status:'stopped',verified:true,managerIndependent:true};}
+      if(service.runtime?.status!=='running')throw Error('gateway_not_running');
+      // Reuse native suspension/idle fencing, never --force or work exclusion.
+      const fence=json(await run(['gateway','suspend','--request-id','sidewisp-native-stop','--json']));
+      if(fence.status!=='ready'||typeof fence.suspensionId!=='string')throw Error('host_activation_busy');
+      await saveDesiredState('stopped');
+      try {await run(['gateway','stop','--json']);}
+      catch(error){try{await run(['gateway','resume',fence.suspensionId,'--json']);}catch{}throw error;}
+      const after=await status();assertNativeProfile(after,{stateDir,configPath});
+      if(after.service.runtime?.status!=='stopped')throw Error('gateway_stop_unverified');
+      return {status:'stopped',verified:true,managerIndependent:true};
+    }
+    if(operation==='config_patch'||operation==='config_rollback') {
+      if(!backupStore)throw Error('native_backup_missing');
+      const before=await rpc('config.get'),beforeSource=before.sourceConfig??before.config;let patch,backup,backupId;
+      if(operation==='config_patch') {
+        if(before.hash!==params.baseHash)throw Error('configuration_conflict');
+        patch=params.patch;backupId=operationId;
+        const createdPaths=[];const restore=inverseConfigPatch(beforeSource,patch,[],createdPaths);
+        if(JSON.stringify(restore).includes('__OPENCLAW_REDACTED__'))throw Error('runtime_config_owner_action_required');
+        backup={schema:'sidewisp.native-config-backup.v1',before:restore,after:patch,createdPaths,createdAtMs:Date.now()};
+        await backupStore.save(backupId,backup);
+      }else{
+        backupId=params.operationId;backup=await backupStore.load(backupId);
+        if(backup.schema!=='sidewisp.native-config-backup.v1'||!backup.before||!backup.after)throw Error('native_backup_missing');
+        validateRuntimeOperation('config_patch',{patch:backup.after,baseHash:before.hash});
+        if(backup.rolledBack && matches(beforeSource,backup.before))return {status:'rolled_back',verified:true,backupId};
+        if(!matches(beforeSource,backup.after))throw Error('rollback_conflict');
+        if(backup.createdPaths?.length&&(!backup.createdGuards||!createdConfigGuardsMatch(beforeSource,backup.createdGuards)))throw Error('rollback_conflict');
+        patch=backup.before;
+      }
+      const native=await rpc('config.patch',{raw:JSON.stringify(patch),replacePaths:configArrayReplacePaths(patch,beforeSource),baseHash:before.hash,response:'summary',note:'Sidewisp native configuration '+(operation==='config_rollback'?'rollback':'change')});
+      // A native write/restart ticket is acceptance, not proof of active config.
+      for(let n=0;n<24;n++) {
+        try {const after=await rpc('config.get');
+        if(operation==='config_patch'&&backup.createdPaths.length&&!backup.createdGuards&&native.hash&&native.hash===after.hash){backup.createdGuards=backup.createdPaths.map(keys=>({keys,value:structuredClone(fieldAt(after.sourceConfig??after.config,keys))}));await backupStore.save(backupId,backup);}
+        if(matches(after.sourceConfig??after.config,patch)&&after.appliedConfigHash&&after.configRevisionHash===after.appliedConfigHash){
+          if(operation==='config_rollback')await backupStore.save(backupId,{...backup,rolledBack:true});
+          return {status:operation==='config_rollback'?'rolled_back':'applied',verified:true,baseHash:after.hash,backupId,rollbackAvailable:!backup.createdPaths?.length||Boolean(backup.createdGuards),native:sanitizeRuntimeResult(native)};
+        }}catch{}
+        await sleep(1000);
+      }
+      return {status:'accepted_pending_active_verification',verified:false,backupId,rollbackAvailable:!backup.createdPaths?.length||Boolean(backup.createdGuards),native:sanitizeRuntimeResult(native)};
+    }
+    if(spec.transport==='models-status')return {native:sanitizeRuntimeResult(json(await run(['models',...(params.agentId?['--agent',params.agentId]:[]),'status','--json'])))};
+    if(spec.transport==='doctor-repair') {
+      if(await readDesiredState()==='stopped')throw Error('gateway_intentionally_stopped');
+      // --json is advisory lint and conflicts with general --fix. Keep repair
+      // output private; use a separate native JSON lint as fresh evidence.
+      await run(['doctor','--fix','--non-interactive']);
+      const after=await status();assertNativeProfile(after,{stateDir,configPath});
+      const diagnostics=json(await run(['doctor','--json']));
+      let ready=false;try{await rpc('agents.list');ready=after.service.runtime?.status==='running'&&after.rpc?.ok!==false;}catch{}
+      return {status:'native_repair_completed',gatewayRpcReady:ready,verified:false,diagnostics:sanitizeRuntimeResult(diagnostics),rollback:'Native doctor backups/recovery only; no universal undo is promised.'};
+    }
+    if(spec.transport==='plugin') {
+      const action=operation.slice('plugin_'.length);
+      const argv=action==='install'?['plugins','install',params.packageSpec,'--json']:['plugins',action,params.pluginId,'--json'];
+      // Native capabilities review remains authoritative: never auto-add
+      // --accept-capabilities, --force, or arbitrary installation arguments.
+      const native=json(await run(argv));
+      const inventory=json(await run(['plugins','list','--json']));
+      return {native:sanitizeRuntimeResult(native),inventory:sanitizeRuntimeResult(inventory),status:'native_command_completed',restartMayBeRequired:true};
+    }
+    if(spec.transport==='cli') {
+      const value=json(await run(spec.argv));
+      return {status:operation==='doctor_repair'?'native_repair_completed':'read',native:sanitizeRuntimeResult(value),rollback:operation==='doctor_repair'?'Use native doctor recovery/backup evidence. This operation has no universal undo.':undefined};
+    }
+    const native=await rpc(spec.method,params);
+    if(native?.ok===false||native?.success===false||native?.error||native?.purgeFailed===true||Array.isArray(native?.failed)&&native.failed.length)throw Error('native_operation_rejected');
+    if(operation==='agent_create'||operation==='agent_update'||operation==='agent_delete') {
+      const agents=await rpc('agents.list');const rows=agents.agents??agents.items??[];
+      const agentId=params.agentId??native.agentId??native.agent?.id;
+      if(typeof agentId!=='string'||!Array.isArray(rows))throw Error('native_verification_failed');
+      const found=rows.find(row=>row.id===agentId||row.agentId===agentId);
+      if(operation==='agent_delete' ? Boolean(found) : !found)throw Error('native_verification_failed');
+      let verified=true;
+      if(found&&operation!=='agent_delete') {
+        let source;try{source=(await rpc('config.get')).config?.agents?.list?.find(row=>row.id===agentId);}catch{}
+        const projection={name:found.name??found.identity?.name??source?.name??source?.identity?.name,workspace:found.workspace??source?.workspace,model:found.model??source?.model,emoji:found.emoji??found.identity?.emoji??source?.identity?.emoji,avatar:found.avatar??found.identity?.avatar??source?.identity?.avatar,agentRuntime:found.agentRuntime??source?.agentRuntime??source?.runtime};
+        verified=Object.entries(params).filter(([key])=>!['agentId'].includes(key)).every(([key,value])=>key==='model'&&value===null ? Boolean(source)&&source.model==null : isDeepStrictEqual(projection[key],value));
+      }
+      return {native:sanitizeRuntimeResult(native),verified,status:verified?'applied':'native_command_completed_pending_readback',agentId,agent:found??null};
+    }
+    if(['cron_add','cron_update','cron_remove'].includes(operation)) {
+      const id=params.id??native.id??native.job?.id;
+      let jobs;try{const listed=await rpc('cron.list',{includeDisabled:true});jobs=listed.jobs??listed.items;}catch{}
+      const found=Array.isArray(jobs)?jobs.find(job=>job.id===id):null;
+      const expected=operation==='cron_add'?params:params.patch;
+      const verified=typeof id==='string'&&Array.isArray(jobs)&&(operation==='cron_remove'?!found:Boolean(found)&&matches(found,expected));
+      return {native:sanitizeRuntimeResult(native),job:found??null,verified,status:verified?'applied':'native_command_completed_pending_readback'};
+    }
+    if(operation==='run_abort')return {native:sanitizeRuntimeResult(native),verified:false,status:native.aborted===false?'no_matching_active_run':'abort_requested'};
+    if(operation==='cron_run'||operation==='run_start')return {native:sanitizeRuntimeResult(native),verified:false,status:native.ran===false?'not_run':'accepted'};
+    return {native:sanitizeRuntimeResult(native),verified:spec.readOnly,status:spec.readOnly?'read':'native_command_completed_pending_readback'};
+  };
+}

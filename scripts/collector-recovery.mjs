@@ -19,6 +19,8 @@ else{
  const run=args=>execFileSync('openclaw',args,{encoding:'utf8',timeout:120000,stdio:['ignore','pipe','pipe'],env:{...process.env,NO_PROXY:bypass,no_proxy:bypass}});
  const rpc=name=>JSON.parse(run(['gateway','call',name,'--params','{}','--json']));
  try{
+  const authLease=read(path.join(dir,'native-auth-active.json'));if(authLease?.active&&authLease.expiresAtMs>Date.now()&&authLease.endpoint===config.endpoint&&authLease.installationId===credential?.installationId)throw Error('NATIVE_AUTH_IN_PROGRESS');
+  const desired=read(path.join(dir,'native-desired-state.json'));if(desired?.state==='stopped'&&desired.endpoint===config.endpoint&&desired.installationId===credential?.installationId)throw Error('NATIVE_GATEWAY_INTENTIONALLY_STOPPED');
   const attempt=read(path.join(dir,'update-status.json')),journal=read(path.join(dir,'current-update.json'));
   if((attempt&&!['completed','idle','current'].includes(attempt.status))||(journal&&journal.status!=='completed'))throw Error('UPDATE_IN_PROGRESS');
   const result=await repairCollector({credential,baseline,endpoint:config.endpoint,stateId:createHash('sha256').update(realpathSync(stateDir)).digest('hex'),
@@ -29,5 +31,5 @@ else{
    restart:()=>JSON.parse(run(['gateway','call','sidewisp.recover','--params',JSON.stringify({installationId:credential.installationId,endpoint:config.endpoint,stateId:baseline.stateId}),'--json'])),
    reload:()=>run(['plugins','reload','sidewisp','--accept-capabilities','--json']),activate:()=>coldActivateOpenClaw({run,stateDir,configPath})});
   save({status:result,failures:0,lastAttemptAtMs:now,nextAttemptAtMs:Date.now()+120000});
- }catch(error){const failures=(previous.failures??0)+1,busy=isRetainedWork(error)||error.message==='host_activation_busy';save({status:busy?'deferred':'unavailable',failures,lastAttemptAtMs:now,nextAttemptAtMs:Date.now()+Math.min(900000,60000*2**Math.min(failures-1,4)),reasonCode:busy?'HOST_RETAINED_WORK':/^[A-Z_]+$/.test(error.message)?error.message:'COLLECTOR_RECOVERY_FAILED'});process.exitCode=1;}
+ }catch(error){const failures=(previous.failures??0)+1,busy=isRetainedWork(error)||['host_activation_busy','NATIVE_AUTH_IN_PROGRESS'].includes(error.message);save({status:busy?'deferred':'unavailable',failures,lastAttemptAtMs:now,nextAttemptAtMs:Date.now()+Math.min(900000,60000*2**Math.min(failures-1,4)),reasonCode:busy?'HOST_RETAINED_WORK':/^[A-Z_]+$/.test(error.message)?error.message:'COLLECTOR_RECOVERY_FAILED'});process.exitCode=1;}
 }

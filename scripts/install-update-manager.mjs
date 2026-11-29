@@ -35,7 +35,7 @@ export function installUpdateManager({stateDir,endpoint,run=execFileSync,environ
   finally {rmSync(staged,{recursive:true,force:true});}
  }
  if(JSON.parse(readFileSync(path.join(release,'package.json'),'utf8')).version!==version
-  || ['scripts/managed-updater.mjs','scripts/openclaw-update-helper.mjs','src/update/worker.js'].some(entry=>!existsSync(path.join(release,entry))))throw Error('MANAGER_RELEASE_REVIEW_REQUIRED');
+  || ['scripts/managed-updater.mjs','scripts/openclaw-update-helper.mjs','src/update/worker.js','src/remediation/native-runner.js','src/remediation/native-gateway-client.js','src/auth/managed-runtime.js'].some(entry=>!existsSync(path.join(release,entry))))throw Error('MANAGER_RELEASE_REVIEW_REQUIRED');
  const configFile=path.join(dir,'config.json');
  const config={schema:'sidewisp.update-manager.v1',stateDir,endpoint};
  if(existsSync(configFile)){const old=JSON.parse(readFileSync(configFile,'utf8'));if(old.stateDir!==stateDir||old.endpoint!==endpoint)throw Error('MANAGER_BINDING_MISMATCH');}

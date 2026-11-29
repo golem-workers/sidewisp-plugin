@@ -1,7 +1,12 @@
 #!/usr/bin/env node
+import {createNativeLogin} from '../src/remediation/native-login.js';
+import {connectNativeLoginGateway} from '../src/remediation/native-gateway-client.js';
 // Private code copy OUTSIDE the replaceable plugin and Gateway service.
 import {readFileSync,writeFileSync,renameSync,existsSync} from 'node:fs';
-import {execFile} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
+import {createNativeControlRunner} from '../src/remediation/native-runner.js';
+import {createNativeBackupStore} from '../src/remediation/native-backups.js';
+import {createNativeExecutor} from '../src/remediation/native-executor.js';
 import {promisify} from 'node:util';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -21,8 +26,22 @@ const store=createFileCredentialStore({stateDir:config.stateDir});
 const directory=path.join(config.stateDir,'sidewisp'),stateFile=path.join(directory,'update-status.json'),managerFile=path.join(directory,'manager-status.json');
 const read=file=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{return null;}};
 const save=(file,value)=>{writeFileSync(file+'.manager.tmp',JSON.stringify(value)+'\n',{mode:0o600});renameSync(file+'.manager.tmp',file);};
+const nativeFile=path.join(directory,'native-management.json');
+const desiredFile=path.join(directory,'native-desired-state.json');
+const nativeEnabled=()=>{const opt=read(nativeFile);return opt?.enabled===true&&opt.endpoint===config.endpoint&&opt.stateDir===config.stateDir&&opt.installationId===read(path.join(directory,'installation.json'))?.installationId;};
+const nativeRun=argv=>execFileSync('openclaw',argv,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:1024*1024,env:{...process.env,NO_PROXY:[process.env.NO_PROXY,'127.0.0.1,localhost,::1'].filter(Boolean).join(','),no_proxy:[process.env.no_proxy,'127.0.0.1,localhost,::1'].filter(Boolean).join(',')}});
+const nativeBackups=createNativeBackupStore({stateDir:config.stateDir,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()}});
+const nativeLogin=createNativeLogin({activity:async value=>save(path.join(directory,'native-auth-active.json'),{active:Boolean(value),expiresAtMs:value?.expiresAtMs??0,endpoint:config.endpoint,installationId:(await store.read())?.installationId}),connect:onClose=>connectNativeLoginGateway({run:nativeRun,stateDir:config.stateDir,configPath:process.env.OPENCLAW_CONFIG_PATH,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},onClose})});
+const nativeExecutor=createNativeExecutor({nativeLogin,backupStore:nativeBackups,stateDir:config.stateDir,configPath:process.env.OPENCLAW_CONFIG_PATH,run:nativeRun,
+ callGateway:async(method,params)=>nativeRun(['gateway','call',method,'--params',JSON.stringify(params),'--timeout','15000','--json']),
+ readDesiredState:async()=>{const desired=read(desiredFile),credential=await store.read();return desired?.endpoint===config.endpoint&&desired.installationId===credential?.installationId?desired.state:null;},
+ saveDesiredState:async state=>save(desiredFile,{state,endpoint:config.endpoint,installationId:(await store.read())?.installationId,updatedAtMs:Date.now()}),
+});
+const nativeRunner=createNativeControlRunner({stateDir:config.stateDir,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},
+ enabled:nativeEnabled,canExecute:()=>!stopping,execute:nativeExecutor});
 let running=null,dirty=false,stopping=false,pendingDirective=null,stream=null,streamCredential=null,lastReport=null;
 const lifetime=new AbortController();
+nativeRunner.start();
 const credentialKey=c=>c?.status==='active'?`${c.installationId}\0${c.secret}`:null;
 function unavailable(error){const old=read(managerFile)??{};save(managerFile,{...old,controlStatus:'unavailable',errorCode:/^[A-Z_]+$/.test(error.message)?error.message:'MANAGER_CHECK_FAILED',checkedAt:new Date().toISOString()});}
 async function tick(){
@@ -33,13 +52,15 @@ async function tick(){
  if(current.endpoint!==config.endpoint||current.installation?.installationId!==credential.installationId)throw Error('BINDING_MISMATCH');
  if(current.enabled&&current.running&&current.connectionReadiness?.ready)save(path.join(directory,'manager-baseline.json'),{version:current.version,endpoint:current.endpoint,installationId:credential.installationId,stateId:current.connectionReadiness.stateId});
  }catch(e){if(e.message==='BINDING_MISMATCH')throw e;}
+ const desired=read(desiredFile);
+ const intentionallyStopped=desired?.state==='stopped'&&desired.endpoint===config.endpoint&&desired.installationId===credential.installationId;
  const attempt=read(stateFile),previous=read(managerFile);
  const report={managerVersion:version,currentVersion:current?.enabled&&current?.running&&current?.connectionReadiness?.ready?current.version:null,status:attempt?.status??(current?'idle':'unavailable'),targetVersion:attempt?.targetVersion??null,revision:attempt?.revision??previous?.revision??null,reasonCode:attempt?.reasonCode??attempt?.errorCode??null};
  lastReport=report;
  // This heartbeat reports liveness/results only. Never apply its update field.
  let controlStatus='connected',controlError=null;try {await updateHeartbeat({endpoint:config.endpoint,credential,report});}catch(error){controlStatus='unavailable';controlError=error;unavailable(error);}
  save(managerFile,{...report,mode:'event_driven',controlStatus,checkedAt:new Date().toISOString(),requiredVersion:pendingDirective?.targetVersion??null});
- if(controlError?.message==='CREDENTIAL_REJECTED')return;
+ if(controlError?.message==='CREDENTIAL_REJECTED'||intentionallyStopped||nativeLogin.isBusy())return;
  const journalPath=path.join(directory,'current-update.json'),journal=read(journalPath);
  if(existsSync(journalPath)&&!journal)throw Error('INVALID_UPDATE_JOURNAL');
  const recovery=recoverableDirective({journal,credential,endpoint:config.endpoint,stateDir:config.stateDir,attempt});
@@ -78,7 +99,7 @@ const watcher=watchManagerFiles({directory,
  onAttempt:attempt=>{if(attempt?.status!=='deferred')void run();},
  onError:error=>{unavailable(error);stream?.abort();},
 });
-process.on('SIGTERM',()=>{stopping=true;lifetime.abort();stream?.abort();clearInterval(timer);watcher.close();process.exit(0);});
+process.on('SIGTERM',()=>{stopping=true;void nativeRunner.stop();void nativeLogin.stop();lifetime.abort();stream?.abort();clearInterval(timer);watcher.close();process.exit(0);});
 await maintainUpdateEvents({signal:lifetime.signal,onError:unavailable,connect:async connected=>{
  const credential=await store.read();if(credential?.status!=='active')throw Error('CREDENTIAL_UNAVAILABLE');
  streamCredential=credentialKey(credential);stream=new AbortController();

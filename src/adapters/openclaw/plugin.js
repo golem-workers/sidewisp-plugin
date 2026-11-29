@@ -1,3 +1,4 @@
+import { registerNativeManagementTool } from './management-tool.js';
 import {collectNativeCronDeliveryReceipts} from '../../cron/delivery-receipts.js';
 import { ensureNativeCronHelper, nativeCronWorkspaces } from "../../bootstrap/native-cron-helper.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
@@ -56,7 +57,7 @@ import {
 import { adoptInstalledManager } from '../../update/manager-adoption.js';
 import { createUpdateScheduler } from "../../update/scheduler.js";
 
-const VERSION = "0.2.91";
+const VERSION = "0.2.92";
 const HOOK_EVENT_SOURCE = "openclaw-hooks";
 
 export default definePluginEntry({
@@ -526,6 +527,7 @@ export default definePluginEntry({
 
     const localCollectorReady = async () => config.enabled && !activation.required() && Boolean(spool && uploader && healthTimer)
       && !spoolFailure && collector.isRunning() && healthTimer.ready();
+    registerNativeManagementTool(api, {stateDir,endpoint:config.endpoint});
     registerConnectTool(api, {
       endpoint: config.endpoint, stateDir,
       ready: createCollectorReadiness({ enabled: config.enabled, endpoint: config.endpoint, stateDir,

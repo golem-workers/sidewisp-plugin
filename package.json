@@ -1,6 +1,6 @@
 {
   "name": "@sidewisp/plugin",
-  "version": "0.2.91",
+  "version": "0.2.92",
   "description": "Sidewisp runtime health and native cron monitoring",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -67,7 +67,9 @@
     "scripts/stage-runtime-companion.mjs",
     "src/auth/runtime-companion.js",
     "scripts/queue-preparation.mjs",
-    "scripts/endpoint-transition.mjs"
+    "scripts/endpoint-transition.mjs",
+    "scripts/enable-native-management.mjs",
+    "scripts/native-auth-client.mjs"
   ],
   "scripts": {
     "test": "node --test",

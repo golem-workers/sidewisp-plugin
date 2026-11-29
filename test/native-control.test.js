@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {createNativeControlRunner} from '../src/remediation/native-runner.js';
+import {createNativeExecutor} from '../src/remediation/native-executor.js';
+async function fixture(t){const stateDir=await mkdtemp(path.join(tmpdir(),'native-control-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));let enabled=true,writes=0,loseAck=false;const jobs=[],results=[];const credential={status:'active',installationId:'inst_fixture',secret:'fixture_secret'};
+ const options={stateDir,endpoint:'https://example.test',enabled:()=>enabled,lockImpl:async()=>async()=>{},credentialProvider:{current:async()=>credential},execute:async request=>{writes++;return {operation:request.operation,verified:true};},fetchImpl:async(url,opts)=>{const body=JSON.parse(opts.body);if(body.operation==='poll')return Response.json({job:jobs[0]??null});if(body.operation==='confirm'){jobs[0].confirmed=true;return Response.json({id:body.id,confirmed:true});}results.push(body);if(loseAck){loseAck=false;return Response.json({},{status:503});}jobs.shift();return Response.json({id:body.id,state:body.state});}};
+ return {options,jobs,results,get writes(){return writes;},setEnabled(v){enabled=v;},loseAck(){loseAck=true;},queue(){jobs.push({id:'rtop_fixture',claimId:'claim_fixture',request:{operation:'agent_create',params:{name:'worker',agentId:'worker'}},expiresAtMs:Date.now()+600000,confirmed:false});},runner:()=>createNativeControlRunner(options)};}
+test('native runner executes once, resends lost ACK without replay and respects local opt-in',async t=>{const f=await fixture(t);f.queue();f.setEnabled(false);await f.runner().runOnce();assert.equal(f.writes,0);f.setEnabled(true);f.loseAck();await assert.rejects(f.runner().runOnce());assert.equal(f.writes,1);await f.runner().runOnce();assert.equal(f.writes,1);assert.equal(f.results.at(-1).state,'succeeded');});
+test('confirmed operation without its journal never repeats a side effect',async t=>{const f=await fixture(t);f.queue();f.jobs[0].confirmed=true;await f.runner().runOnce();assert.equal(f.writes,0);assert.equal(f.results.at(-1).errorCode,'execution_interrupted');});
+test('native executor uses exact profile and native agent operations, not config array replacement',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-executor-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');let agents=[{id:'main'}],calls=[];
+ const run=argv=>{assert.deepEqual(argv,['gateway','status','--no-probe','--json']);return JSON.stringify({service:{loaded:true,runtime:{status:'running',pid:123},command:{environment:{OPENCLAW_STATE_DIR:dir,OPENCLAW_CONFIG_PATH:configPath}}},config:{daemon:{path:configPath}}});};
+ const rpc=async(method,params)=>{calls.push({method,params});if(method==='agents.create'){agents.push({id:params.agentId,name:params.name,model:params.model});return {agentId:params.agentId};}if(method==='agents.update'){Object.assign(agents.find(x=>x.id===params.agentId),params);return {agentId:params.agentId};}if(method==='agents.delete'){agents=agents.filter(x=>x.id!==params.agentId);return {agentId:params.agentId};}if(method==='agents.list')return {agents};throw Error('unexpected_method');};
+ const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath});
+ assert.equal((await execute({operation:'agent_create',params:{name:'worker',agentId:'worker',model:'openai/model'}})).verified,true);
+ assert.equal((await execute({operation:'agent_update',params:{agentId:'worker',model:'openai/new'}})).agent.model,'openai/new');
+ assert.equal((await execute({operation:'agent_delete',params:{agentId:'worker',deleteFiles:false}})).verified,true);
+ assert.ok(!calls.some(c=>c.method==='config.patch'));assert.equal(calls.filter(c=>c.method==='agents.list').length,3);
+});
+test('native config read excludes authority and credentials; patch requires native CAS and active readback',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-config-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');let config={agents:{defaults:{maxConcurrent:1}},gateway:{auth:{token:'private'}}},hash='a'.repeat(64),revision='old';
+ const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});
+ const rpc=async(method,p)=>{if(method==='config.get')return {config,hash,configRevisionHash:revision,appliedConfigHash:revision};if(method==='config.patch'){assert.equal(p.baseHash,hash);assert.equal(p.response,'summary');config.agents.defaults=JSON.parse(p.raw).agents.defaults;hash='b'.repeat(64);revision='new';return {ok:true};}throw Error('unexpected_method');};
+ const backups=new Map();const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath:file,sleep:async()=>{},backupStore:{async save(id,value){backups.set(id,structuredClone(value));},async load(id){return backups.get(id);}}});
+ const read=await execute({operation:'config_read',params:{}});assert.ok(!JSON.stringify(read).includes('private'));assert.equal(read.baseHash,'a'.repeat(64));
+ await assert.rejects(execute({operation:'config_patch',params:{baseHash:'c'.repeat(64),patch:{agents:{defaults:{maxConcurrent:3}}}}}),/configuration_conflict/);
+ assert.equal((await execute({operation:'config_patch',params:{baseHash:'a'.repeat(64),patch:{agents:{defaults:{maxConcurrent:3}}}}},{operationId:'rtop_fixture'})).verified,true);
+ assert.equal((await execute({operation:'config_rollback',params:{operationId:'rtop_fixture'}})).status,'rolled_back');assert.equal(config.agents.defaults.maxConcurrent,1);
+});
+
+test('explicit native stop survives outside Gateway; doctor cannot override stop and explicit start clears it',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-stop-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');let state='running',intent='running',pid=100,doctorCalls=0;
+ const run=argv=>{if(argv[0]==='gateway'&&argv[1]==='status')return JSON.stringify({service:{loaded:true,runtime:{status:state,pid},command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='suspend')return JSON.stringify({status:'ready',suspensionId:'fence_fixture'});if(argv[1]==='stop'){assert.equal(intent,'stopped');state='stopped';pid=0;return '{}';}if(argv[1]==='start'){assert.equal(intent,'running');state='running';pid=101;return '{}';}if(argv[0]==='doctor'){doctorCalls++;return argv.includes('--json')?'{}':'';}throw Error('unexpected_command');};
+ const executor=createNativeExecutor({run,callGateway:async()=>({agents:[{id:'main'}]}),stateDir:dir,configPath:file,readDesiredState:async()=>intent,saveDesiredState:async value=>{intent=value;}});
+ assert.equal((await executor({operation:'gateway_stop',params:{}})).managerIndependent,true);assert.equal(intent,'stopped');
+ await assert.rejects(executor({operation:'doctor_repair',params:{}}),/gateway_intentionally_stopped/);assert.equal(doctorCalls,0);
+ assert.equal((await executor({operation:'gateway_start',params:{}})).verified,true);assert.equal(intent,'running');assert.equal(state,'running');
+ const repair=await executor({operation:'doctor_repair',params:{}});assert.equal(repair.status,'native_repair_completed');assert.equal(repair.verified,false);assert.equal(doctorCalls,2);
+});
+
+test('native config rollback preserves manual additions under a newly created record',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-created-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');let source={models:{providers:{}}},hash='a'.repeat(64);const backups=new Map();
+ const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});
+ const merge=(target,patch)=>{for(const [key,value] of Object.entries(patch)){if(value===null)delete target[key];else if(value&&typeof value==='object'&&!Array.isArray(value)){target[key]??={};merge(target[key],value);}else target[key]=structuredClone(value);}};
+ const rpc=async(method,params)=>{if(method==='config.get')return {hash,sourceConfig:structuredClone(source),config:structuredClone(source),configRevisionHash:hash,appliedConfigHash:hash};if(method==='config.patch'){merge(source,JSON.parse(params.raw));hash='b'.repeat(64);return {ok:true,hash};}throw Error('unexpected_method');};
+ const executor=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath:file,sleep:async()=>{},backupStore:{async save(id,value){backups.set(id,structuredClone(value));},async load(id){return backups.get(id);}}});
+ const changed=await executor({operation:'config_patch',params:{baseHash:hash,patch:{models:{providers:{custom:{baseUrl:'https://example.test/v1'}}}}}},{operationId:'rtop_created'});assert.equal(changed.rollbackAvailable,true);
+ source.models.providers.custom.ownerAddition='PRESERVE_MANUAL_VALUE';hash='c'.repeat(64);
+ await assert.rejects(executor({operation:'config_rollback',params:{operationId:'rtop_created'}}),/rollback_conflict/);assert.equal(source.models.providers.custom.ownerAddition,'PRESERVE_MANUAL_VALUE');
+});
+test('native arrays explicitly replace and new empty patches cannot broaden rollback scope',async()=>{
+ const {configArrayReplacePaths}=await import('../src/remediation/native-config-plan.js');const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
+ assert.deepEqual(configArrayReplacePaths({models:{providers:{custom:{models:[{id:'x',input:['text']}]}}}},{}),['models.providers.custom.models','models.providers.custom.models[].input']);
+ assert.deepEqual(configArrayReplacePaths({models:{providers:{custom:null}}},{models:{providers:{custom:{models:[]}}}}),['models.providers.custom.models']);
+ assert.throws(()=>validateRuntimeOperation('config_patch',{baseHash:'fixture',patch:{agents:{defaults:{}}}}),/empty_patch/);
+ assert.throws(()=>validateRuntimeOperation('config_patch',{baseHash:'fixture',patch:{agents:null}}),/native_agent_operation/);
+ assert.throws(()=>configArrayReplacePaths({models:{providers:{'ambiguous.key':{models:[]}}}},{}),/owner_action_required/);
+});
