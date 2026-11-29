@@ -41,6 +41,11 @@
         "maximum": 86400000,
         "default": 300000,
         "description": "Privacy-safe token usage collection cadence in milliseconds"
+      },
+      "remoteRemediation": {
+        "type": "boolean",
+        "default": false,
+        "description": "Allow explicitly reviewed reversible runtime configuration fixes from MCP. Restarts the gateway after applying/restoring only documented numeric settings. Never enables shell/model execution."
       }
     }
   },

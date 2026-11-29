@@ -280,3 +280,9 @@ profile and invitation. It replaces the separate host-confirmation exchange in
 that branch only; all other transitions retain the confirmation flow above.
 See [the CLI, consent, retry and recovery contract](docs/invitation-transition-contract.md).
 No artifact in this source PR is an official published release.
+
+## Reviewed fixes through MCP
+
+Plugin0.2.91 adds an explicitly opt-in Linux OpenClaw configuration executor.
+Monitoring alone remains the default. See [runtime remediation](docs/RUNTIME_REMEDIATION.md)
+for supported settings, restart/rollback semantics, host consent and verification.

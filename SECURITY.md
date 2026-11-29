@@ -36,3 +36,22 @@ must use explicit scalar allowlists and must not serialize `prompt`,
 `transcript_path`, `last_assistant_message`, `tool_input`, `tool_response`,
 provider error text, or arbitrary hook fields. Hook failures must exit without
 blocking or steering the observed runtime.
+
+## Opt-in runtime remediation (0.2.91)
+
+The default observer remains outbound-only and does not execute fixes. Setting
+`plugins.entries.sidewisp.config.remoteRemediation: true` enables a separate
+signed outbound poll/confirm/result runner for `runtime_config_patch_v1` only.
+The supported numeric fields are listed in docs/RUNTIME_REMEDIATION.md. This
+capability changes runtime settings and requests a gateway restart. It requires
+a new explicit MCP `remediations.host.execute` grant plus reviewed action
+approval. It does not execute prompts, shell commands, provider calls or edits
+to credentials, networking, plugins, permissions or arbitrary files.
+
+A durable journal and touched-field backup stay owner-only on the host. The
+server trusts the bound host credential's typed result, not an AI claim. Neither
+config verification nor an ACK proves that the original incident has resolved.
+The runtime must be reloaded and both persisted and active values checked. A
+rollback conflicts rather than overwriting later manual changes. Revoked access
+blocks unconfirmed dispatch; an already applied change still needs an accurate
+result, not silent deletion of its history.

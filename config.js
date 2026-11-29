@@ -2,6 +2,7 @@ export function resolveConfig(value) {
   const input = value && typeof value === "object" ? value : {};
   return {
     enabled: input.enabled !== false,
+    remoteRemediation: input.remoteRemediation === true,
     configured: typeof input.setupToken === "string" && input.setupToken.length > 0,
     endpoint:
       typeof input.endpoint === "string" && input.endpoint.length > 0

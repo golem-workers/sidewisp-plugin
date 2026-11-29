@@ -16,6 +16,7 @@ test("configuration never exposes the setup token", () => {
   const config = resolveConfig({ setupToken: "sw_setup_secret", endpoint: "https://example.test" });
   assert.deepEqual(config, {
     enabled: true,
+    remoteRemediation: false,
     configured: true,
     endpoint: "https://example.test",
     diagnosticsIntervalMs: 900000,
@@ -29,6 +30,7 @@ test("configuration never exposes the setup token", () => {
 test("defaults to zero-configuration pending setup", () => {
   assert.deepEqual(resolveConfig(), {
     enabled: true,
+    remoteRemediation: false,
     configured: false,
     endpoint: "https://api.sidewisp.com",
     diagnosticsIntervalMs: 900000,

@@ -8,6 +8,7 @@ import { createLocalWorkSnapshotRequest } from "./local-work-snapshot.js";
 import { createOpenClawWorkReconciliation } from "./work-reconciliation.js";
 import { retryableCollectorStartupFailure, collectorStartupRetryDelay } from '../../core/startup-recovery.js';
 import { createHeartbeatSupervisor, permanentHeartbeatFailure } from '../../core/heartbeat-supervisor.js';
+import { createRemediationRunner } from "../../remediation/runner.js";
 import { createScheduleRunner } from "../../schedules/runner.js";
 import { createActivationReadiness } from './activation-readiness.js';
 import { registerConnectTool } from './connect-tool.js';
@@ -54,7 +55,7 @@ import {
 import { adoptInstalledManager } from '../../update/manager-adoption.js';
 import { createUpdateScheduler } from "../../update/scheduler.js";
 
-const VERSION = "0.2.90";
+const VERSION = "0.2.91";
 const HOOK_EVENT_SOURCE = "openclaw-hooks";
 
 export default definePluginEntry({
@@ -138,6 +139,7 @@ export default definePluginEntry({
     let uploader = null;
     let runtimeDiagnostics = null;
     let scheduleRunner = null;
+    let remediationRunner = null;
     let usageDelivery = null;
     let contextDelivery = null;
     let cronDelivery = null;
@@ -378,6 +380,22 @@ export default definePluginEntry({
             agentId:api.config?.agents?.list?.find(agent=>agent.default)?.id ?? api.config?.agents?.list?.[0]?.id ?? 'main',
             credentialProvider:{current:async()=>auth.credential()},canExecute:()=>!activation.required()});
           scheduleRunner.start();
+          if (config.remoteRemediation) {
+            remediationRunner = createRemediationRunner({ stateDir, endpoint: config.endpoint,
+              credentialProvider: { current: async () => auth.credential() }, configApi: api.runtime.config,
+              enabled: () => resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).remoteRemediation,
+              bindingIsCurrent: installationId => auth.credential()?.installationId === installationId && resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).endpoint === config.endpoint,
+              canExecute: () => !activation.required() && !serviceStopping,
+              readSource: async () => {
+                const sdk = await import('openclaw/plugin-sdk/config-mutation');
+                if (typeof sdk.readConfigFileSnapshotForWrite !== 'function') throw new Error('runtime_unsupported');
+                const { snapshot } = await sdk.readConfigFileSnapshotForWrite();
+                if (!snapshot.valid || !snapshot.sourceConfig) throw new Error('runtime_unsupported');
+                return snapshot.sourceConfig;
+              },
+            });
+            remediationRunner.start();
+          }
           contextDelivery=createContextUsageDelivery({collect:()=>collectOpenClawContext({stateDir}),endpoint:config.endpoint,
             credentialProvider:{current:async()=>auth.credential()}});
           contextDelivery.start();
@@ -412,6 +430,8 @@ export default definePluginEntry({
           failedCollectorStart = ![401,403].includes(error?.status ?? error?.statusCode);
           // Every failed start owns cleanup, not only SQLite failures.
           if (error instanceof SpoolError) recordSpoolFailure(error);
+          if (remediationRunner) await remediationRunner.stop().catch(() => {});
+          remediationRunner = null;
           if (scheduleRunner) await scheduleRunner.stop().catch(() => {});
           scheduleRunner = null;
           authorizationWatch?.close(); authorizationWatch = null;
@@ -453,6 +473,8 @@ export default definePluginEntry({
         if (collectorStarting) await collectorStarting.catch(() => {});
         serviceStopping = true; clearTimeout(startupRetry); startupRetry = null;
         questions.dispose();
+        if (remediationRunner) await remediationRunner.stop().catch(() => {});
+        remediationRunner = null;
         if(scheduleRunner) await scheduleRunner.stop().catch(()=>{});
         scheduleRunner=null;
         authorizationWatch?.close(); authorizationWatch = null;
