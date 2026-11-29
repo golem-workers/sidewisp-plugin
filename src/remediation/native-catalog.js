@@ -144,7 +144,8 @@ export function validateRuntimeOperation(operation, params = {}) {
   if(['agent_file_get','agent_file_set'].includes(operation)&&!['AGENTS.md','SOUL.md','IDENTITY.md','USER.md','BOOTSTRAP.md','MEMORY.md'].includes(params.name))throw new TypeError('runtime_native_file_name_required');
   if(operation==='agent_file_rollback'){keys(params,['operationId'],['operationId']);if(!/^rtop_[A-Za-z0-9_-]{1,100}$/.test(params.operationId??''))throw new TypeError('invalid_runtime_params');}
   if(operation==='skill_install') {
-    keys(params,['agentId','source','slug','version','confirmInstall'],['agentId','source','slug','version','confirmInstall']);
+    keys(params,['agentId','source','slug','version','confirmInstall','expectedRegistry'],['agentId','source','slug','version','confirmInstall']);
+    if(params.expectedRegistry!==undefined){try{const url=new URL(params.expectedRegistry);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw Error();}catch{throw new TypeError('invalid_runtime_params');}}
     if(!identifier(params.agentId)||params.source!=='clawhub'||params.confirmInstall!==true||typeof params.slug!=='string'||!/^@?[a-z0-9][a-z0-9_-]{0,79}\/[a-z0-9][a-z0-9_-]{0,79}$/.test(params.slug)||typeof params.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(params.version))throw new TypeError('runtime_pinned_registry_package_required');
   }
   if(operation==='skill_toggle'){keys(params,['skillKey','enabled'],['skillKey','enabled']);if(typeof params.skillKey!=='string'||!params.skillKey||typeof params.enabled!=='boolean')throw new TypeError('invalid_runtime_params');}

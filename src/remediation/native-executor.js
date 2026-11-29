@@ -1,3 +1,4 @@
+import {normalizeSkillRegistry} from './native-registry.js';
 import {readNativePluginRegistry,nativePluginOwner,pinnedNpmPluginMatches} from './native-plugins.js';
 import {createHash} from 'node:crypto';
 import {inverseConfigPatch,configArrayReplacePaths,fieldAt,createdConfigGuardsMatch} from './native-config-plan.js';
@@ -62,19 +63,28 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       return {agentId:write.agentId,name:write.name,hash:after.file?.hash,verified,backupId,rollbackAvailable:!backup.before?.missing,status:verified?(operation==='agent_file_rollback'?'rolled_back':'applied'):'native_command_completed_pending_readback'};
     }
     if(operation==='skill_install') {
-      const {confirmInstall,...requested}=params;
+      const {confirmInstall,expectedRegistry='https://clawhub.ai',...requested}=params;
+      const serving=await rpc('sidewisp.status'),registry=normalizeSkillRegistry(expectedRegistry);
+      if(!registry||registry!==normalizeSkillRegistry(serving.nativeManagement?.skillRegistry))throw Error('runtime_config_owner_action_required');
+      const before=await rpc('skills.status',{agentId:params.agentId,refresh:true});
+      if(!path.isAbsolute(before.workspaceDir??''))throw Error('native_verification_failed');
       const native=await rpc('skills.install',{...requested,force:false});
       if(native.ok!==true||native.error)throw Error('native_operation_rejected');
       const after=await rpc('skills.status',{agentId:params.agentId,refresh:true});
-      const installed=(after.skills??[]).find(skill=>skill.slug===params.slug||typeof native.targetDir==='string'&&(skill.baseDir===native.targetDir||typeof skill.filePath==='string'&&path.dirname(skill.filePath)===native.targetDir));
-      return {slug:params.slug,version:params.version,agentId:params.agentId,verified:Boolean(installed&&native.slug===params.slug&&native.version===params.version),status:installed&&native.slug===params.slug&&native.version===params.version?'installed':'native_command_completed_pending_readback',native:sanitizeRuntimeResult(native)};
+      const [owner,slug]=params.slug.replace(/^@/,'').split('/');
+      const installed=(after.skills??[]).find(skill=>{
+        const provenance=skill.clawhub;
+        if(provenance?.status!=='linked'||provenance.valid!==true||normalizeSkillRegistry(provenance.registry)!==registry||provenance.slug!==slug||provenance.installedVersion!==params.version||provenance.ownerHandle?.toLowerCase()!==owner.toLowerCase())return false;
+        try{const workspace=realpathSync(before.workspaceDir),root=realpathSync(skill.baseDir),file=realpathSync(skill.filePath);return realpathSync(after.workspaceDir)===workspace&&root.startsWith(workspace+path.sep)&&file===path.join(root,'SKILL.md')&&(!native.targetDir||realpathSync(native.targetDir)===root);}catch{return false;}
+      });
+      return {slug:params.slug,version:params.version,registry,agentId:params.agentId,verified:Boolean(installed),status:installed?'installed':'native_command_completed_pending_readback',native:sanitizeRuntimeResult(native)};
     }
     if(operation==='skill_toggle') {
       const native=await rpc('skills.update',params);if(native.ok===false||native.error)throw Error('native_operation_rejected');
       const current=await rpc('config.get');const verified=current.config?.skills?.entries?.[params.skillKey]?.enabled===params.enabled&&Boolean(current.configRevisionHash&&current.configRevisionHash===current.appliedConfigHash);
       return {skillKey:params.skillKey,enabled:params.enabled,verified,status:verified?'applied':'native_command_completed_pending_readback'};
     }
-    if(spec.transport==='inventory')return {platform:process.platform,declaredOperations:Object.keys(RUNTIME_OPERATIONS),nativeVersion:String(await run(['--version'])).trim(),capabilityNote:'Declared operations are checked by this exact native host at execution; missing methods or authority are never bypassed.',gateway:sanitizeRuntimeResult(beforeStatus),agents:compactInventory(await rpc('agents.list'),'agents',['id','name','workspace','model'],50),models:compactInventory(await rpc('models.list',{preparedOnly:true}),'models',['id','ref','name','provider','contextWindow','maxTokens','reasoning'],50),plugins:compactPlugins(json(await run(['plugins','list','--json'])),{limit:25}),secretInput:'host environment SecretRefs; native provider login when required'};
+    if(spec.transport==='inventory')return {platform:process.platform,declaredOperations:Object.keys(RUNTIME_OPERATIONS),nativeVersion:String(await run(['--version'])).trim(),capabilityNote:'Declared operations are checked by this exact native host at execution; missing methods or authority are never bypassed.',gateway:sanitizeRuntimeResult(beforeStatus),agents:compactInventory(await rpc('agents.list'),'agents',['id','name','workspace','model'],50),models:compactInventory(await rpc('models.list',{preparedOnly:true}),'models',['id','ref','name','provider','contextWindow','maxTokens','reasoning'],50),plugins:compactPlugins(json(await run(['plugins','list','--json'])),{limit:25}),skillRegistry:(await rpc('sidewisp.status')).nativeManagement?.skillRegistry??null,secretInput:'host environment SecretRefs; native provider login when required'};
     if(spec.transport==='config-read') {
       const current=await rpc('config.get');
       return {baseHash:current.hash,configRevisionHash:current.configRevisionHash,appliedConfigHash:current.appliedConfigHash,settings:Object.fromEntries(roots.filter(key=>current.config?.[key]!==undefined).map(key=>[key,current.config[key]])),secretsRedacted:true};

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createNativeControlRunner} from '../src/remediation/native-runner.js';
@@ -62,7 +62,7 @@ test('native arrays explicitly replace and new empty patches cannot broaden roll
 
 test('native plugin mutations use supported argv and read state instead of parsing plain mutation stdout',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');const calls=[];
- const run=argv=>{calls.push(argv);if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='registry')return JSON.stringify({current:{installRecords:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0',version:'1.0.0',installPath:dir}},plugins:[{pluginId:'fixture',rootDir:dir}]}});if(argv[1]==='list')return JSON.stringify({plugins:[{id:'fixture',enabled:true,status:'loaded',version:'1.0.0'}]});return 'Native human-readable command completed';};
+ const run=argv=>{calls.push(argv);if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='registry')return JSON.stringify({current:{installRecords:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0',version:'1.0.0',installPath:dir}},plugins:[{pluginId:'fixture',installOwner:'fixture',packageVersion:'1.0.0',rootDir:dir}]}});if(argv[1]==='list')return JSON.stringify({plugins:[{id:'fixture',enabled:true,status:'loaded',version:'1.0.0'}]});return 'Native human-readable command completed';};
  const executor=createNativeExecutor({run,callGateway:async()=>({config:{plugins:{installs:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0'}}}}}),stateDir:dir,configPath:file});
  assert.equal((await executor({operation:'plugin_enable',params:{pluginId:'fixture'}})).configurationVerified,true);
  assert.equal((await executor({operation:'plugin_install',params:{pluginId:'fixture',packageSpec:'@vendor/fixture@1.0.0'}})).configurationVerified,true);
@@ -96,12 +96,14 @@ test('canonical per-agent and installed plugin settings preserve neighbours and 
  for(const patch of [{agents:{entries:{worker:null}}},{agents:{entries:{worker:{id:'neighbour'}}}},{agents:{entries:{worker:{tools:{exec:{security:'full'}}}}}},{plugins:{entries:{fixture:{enabled:false}}}},{plugins:{entries:{Sidewisp:{config:{enabled:false}}}}}])assert.throws(()=>validateRuntimeOperation('config_patch',{baseHash:hash,patch}));
 });
 
-test('skill installation pins source and version, retains native trust gates and verifies fresh native readback',async t=>{
- const dir=await mkdtemp(path.join(tmpdir(),'native-skill-install-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const calls=[];
+test('skill installation pins source/version/owner and verifies actual workspace provenance',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-skill-install-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const calls=[],skillDir=path.join(dir,'skills','fixture');await mkdir(skillDir,{recursive:true});await writeFile(path.join(skillDir,'SKILL.md'),'fixture');let linked=true;
  const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});
- const rpc=async(method,params)=>{calls.push({method,params});if(method==='skills.install'){assert.equal(params.force,false);assert.equal(params.confirmInstall,undefined);return {ok:true,slug:params.slug,version:params.version,targetDir:dir};}if(method==='skills.status'){assert.equal(params.refresh,true);return {skills:[{name:'fixture',baseDir:dir}]};}throw Error('unexpected_method');};
+ const rpc=async(method,params)=>{calls.push({method,params});if(method==='sidewisp.status')return {nativeManagement:{skillRegistry:'https://clawhub.ai'}};if(method==='skills.install'){assert.equal(params.force,false);assert.equal(params.confirmInstall,undefined);assert.equal(params.expectedRegistry,undefined);return {ok:true,slug:'fixture',version:params.version,targetDir:skillDir};}if(method==='skills.status'){assert.equal(params.refresh,true);return {workspaceDir:dir,skills:[{name:'fixture',baseDir:skillDir,filePath:path.join(skillDir,'SKILL.md'),...(linked?{clawhub:{status:'linked',valid:true,registry:'https://clawhub.ai',slug:'fixture',installedVersion:'1.2.3',ownerHandle:'owner'}}:{})}]};}throw Error('unexpected_method');};
  const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath});const params={agentId:'main',source:'clawhub',slug:'owner/fixture',version:'1.2.3',confirmInstall:true};
- assert.equal((await execute({operation:'skill_install',params})).verified,true);assert.deepEqual(calls.map(c=>c.method),['skills.install','skills.status']);
+ assert.equal((await execute({operation:'skill_install',params})).verified,true);assert.deepEqual(calls.map(c=>c.method),['sidewisp.status','skills.status','skills.install','skills.status']);
+ linked=false;assert.equal((await execute({operation:'skill_install',params})).verified,false);calls.length=0;
+ await assert.rejects(execute({operation:'skill_install',params:{...params,expectedRegistry:'https://other.test'}}),/owner_action_required/);assert.ok(!calls.some(c=>c.method==='skills.install'));
  const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
  for(const overrides of [{source:'upload'},{version:'latest'},{slug:'https://example.test/skill'},{confirmInstall:false},{force:true}])assert.throws(()=>validateRuntimeOperation('skill_install',{...params,...overrides}));
 });

@@ -1,3 +1,4 @@
+import {nativeSkillRegistry} from '../../remediation/native-registry.js';
 import { registerNativeManagementTool } from './management-tool.js';
 import {collectNativeCronDeliveryReceipts} from '../../cron/delivery-receipts.js';
 import { ensureNativeCronHelper, nativeCronWorkspaces } from "../../bootstrap/native-cron-helper.js";
@@ -573,6 +574,7 @@ export default definePluginEntry({
         failures: { spool: spoolFailure, spoolCount: spoolFailureCount },
         ...(await collector.status()),
         serving: {pid:process.pid,port:servingGatewayPort},
+        nativeManagement: {skillRegistry:nativeSkillRegistry()},
       });
     }, { scope: "operator.read" });
 
