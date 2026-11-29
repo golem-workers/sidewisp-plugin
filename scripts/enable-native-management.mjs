@@ -18,7 +18,7 @@ export async function enableNativeManagement({stateDir,endpoint,enabled,environm
  if(enabled){
   const call=async argv=>JSON.parse(await probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}));
   assertNativeProfile(await call(['gateway','status','--no-probe','--json']),{stateDir,configPath:environment.OPENCLAW_CONFIG_PATH});
-  if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:argv=>probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}),stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
+  if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:argv=>probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}),stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},requireReady:true,scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
  }
  const opt={schema:'sidewisp.native-management.v1',enabled,stateDir,endpoint,installationId:credential.installationId,updatedAtMs:Date.now()};
  const manager=enabled?install({stateDir,endpoint,environment,run,upgrade:true}):null;

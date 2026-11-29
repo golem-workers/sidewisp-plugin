@@ -39,7 +39,7 @@ const nativeExecutor=createNativeExecutor({nativeLogin,backupStore:nativeBackups
  saveDesiredState:async state=>writeNativeIntent({stateDir:config.stateDir,endpoint:config.endpoint,installationId:(await store.read())?.installationId,state}),
 });
 const nativeRunner=createNativeControlRunner({stateDir:config.stateDir,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},
- enabled:nativeEnabled,canExecute:()=>!stopping,execute:nativeExecutor});
+ managerVersion:version,enabled:nativeEnabled,canExecute:()=>!stopping,execute:nativeExecutor});
 let running=null,dirty=false,stopping=false,pendingDirective=null,stream=null,streamCredential=null,lastReport=null;
 const lifetime=new AbortController();
 nativeRunner.start();
