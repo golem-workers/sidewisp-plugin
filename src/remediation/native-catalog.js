@@ -1,6 +1,8 @@
+import {createPublicKey} from 'node:crypto';
 // Fixed native operations. No shell, arbitrary RPC method or CLI arguments.
 const rpc = (method, scope = 'operator.read') => ({ transport: 'gateway', method, nativeScope: scope });
 const cli = (...argv) => ({ transport: 'cli', argv });
+export const RUNTIME_ERROR_CODES=Object.freeze(['execution_interrupted','execution_timeout','host_disabled','native_operation_failed','managed_active_profile_required','host_activation_busy','configuration_conflict','native_verification_failed','native_operation_rejected','native_plugin_owner_action_required','runtime_management_binding_protected','gateway_start_unverified','gateway_stop_unverified','gateway_restart_unverified','runtime_config_owner_action_required','rollback_conflict','native_backup_missing','gateway_intentionally_stopped','native_auth_session_in_progress','native_authorization_required','native_gateway_sdk_unavailable','native_auth_methods_unavailable','native_auth_session_interrupted','native_auth_wrong_step','native_tls_owner_action_required','native_gateway_target_unverified','native_intent_unavailable']);
 export const RUNTIME_OPERATIONS = Object.freeze({
   provider_auth_options: {readOnly:true,...rpc('models.authStatus')},
   provider_auth_begin: {readOnly:false,scope:'runtime.auth',transport:'provider-auth'},
@@ -12,6 +14,11 @@ export const RUNTIME_OPERATIONS = Object.freeze({
   config_read: { readOnly: true, transport: 'config-read' },
   config_rollback: { readOnly: false, transport: 'config-rollback' },
   config_patch: { readOnly: false, ...rpc('config.patch', 'operator.admin') },
+  agent_files_list: {readOnly:true,...rpc('agents.files.list')},
+  agent_file_get: {readOnly:true,...rpc('agents.files.get')},
+  agent_file_set: {readOnly:false,...rpc('agents.files.set','operator.admin')},
+  agent_file_rollback: {readOnly:false,transport:'agent-file-rollback'},
+  skill_toggle: {readOnly:false,...rpc('skills.update','operator.admin')},
   agents_list: { readOnly: true, ...rpc('agents.list') },
   agent_create: { readOnly: false, ...rpc('agents.create', 'operator.admin') },
   agent_update: { readOnly: false, ...rpc('agents.update', 'operator.admin') },
@@ -63,6 +70,15 @@ const keys = (params, allowed, required = []) => {
   if (!plain(params) || Object.keys(params).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(params, key))) throw new TypeError('invalid_runtime_params');
 };
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
+export function validateSealedEnvelope(value) {
+  if(!plain(value)||value.kind!=='sidewisp.sealed-json.v1'||Object.keys(value).sort().join(',')!=='data,iv,key,kind,tag')throw new TypeError('invalid_native_auth_envelope');
+  for(const key of ['key','iv','tag','data']) {
+    const text=value[key];if(typeof text!=='string'||!text.length||text.length>16000||!/^[A-Za-z0-9_-]+$/.test(text))throw new TypeError('invalid_native_auth_envelope');
+    const bytes=Buffer.from(text,'base64url');if(bytes.toString('base64url')!==text)throw new TypeError('invalid_native_auth_envelope');
+    const size=bytes.length;if(key==='key'?(size<384||size>1024):key==='iv'?size!==12:key==='tag'?size!==16:size<1||size>11000)throw new TypeError('invalid_native_auth_envelope');
+  }
+  return value;
+}
 export function validateRuntimeOperation(operation, params = {}) {
   const spec = RUNTIME_OPERATIONS[operation];
   if (!spec || !Object.hasOwn(RUNTIME_OPERATIONS, operation) || !plain(params) || Buffer.byteLength(JSON.stringify(params)) > 24000) throw new TypeError('invalid_runtime_operation');
@@ -85,9 +101,10 @@ export function validateRuntimeOperation(operation, params = {}) {
     if(operation==='provider_auth_begin') {
       keys(params,['sessionId','authChoice','agentId','publicKey','selectModel'],['sessionId','authChoice','publicKey']);
       if(typeof params.publicKey!=='string'||!params.publicKey.startsWith('-----BEGIN PUBLIC KEY-----')||params.publicKey.length>2000||typeof params.authChoice!=='string'||params.authChoice.length>256||params.selectModel!==undefined&&params.selectModel!==true)throw new TypeError('invalid_runtime_params');
+      try{const key=createPublicKey(params.publicKey);if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails.modulusLength<3072||key.asymmetricKeyDetails.modulusLength>8192||params.publicKey.replaceAll('\r\n','\n').trim()!==key.export({type:'spki',format:'pem'}).trim())throw Error();}catch{throw new TypeError('native_auth_public_key_required');}
     }else keys(params,['sessionId','sealedAnswer'],['sessionId']);
     if(!identifier(params.sessionId))throw new TypeError('invalid_runtime_params');
-    if(params.sealedAnswer!==undefined&&operation!=='provider_auth_next')throw new TypeError('invalid_runtime_params');
+    if(params.sealedAnswer!==undefined){if(operation!=='provider_auth_next')throw new TypeError('invalid_runtime_params');validateSealedEnvelope(params.sealedAnswer);}
   }
   if (operation === 'config_schema') { keys(params, ['path'], ['path']); if (typeof params.path !== 'string' || params.path.length > 256) throw new TypeError('invalid_runtime_params'); }
   if (operation === 'config_read') keys(params, []);
@@ -101,6 +118,15 @@ export function validateRuntimeOperation(operation, params = {}) {
     const rejectEmpty=value=>{if(plain(value)){if(!Object.keys(value).length)throw new TypeError('runtime_empty_patch_object');for(const nested of Object.values(value))rejectEmpty(nested);}};rejectEmpty(params.patch);
     if (Object.hasOwn(params.patch,'agents') && (!plain(params.patch.agents) || Object.keys(params.patch.agents).some(k => k !== 'defaults'))) throw new TypeError('runtime_use_native_agent_operation');
   }
+  if(operation==='agent_files_list')keys(params,['agentId'],['agentId']);
+  if(operation==='agent_file_get')keys(params,['agentId','name'],['agentId','name']);
+  if(operation==='agent_file_set'){
+    keys(params,['agentId','name','content','expectedWorkspace','expectedHash','expectedMissing'],['agentId','name','content','expectedWorkspace']);
+    if(typeof params.content!=='string'||Buffer.byteLength(params.content)>16000||typeof params.expectedWorkspace!=='string'||Boolean(params.expectedHash)===(params.expectedMissing===true)||params.expectedHash!==undefined&&!/^[a-f0-9]{64}$/.test(params.expectedHash)||params.expectedMissing!==undefined&&params.expectedMissing!==true)throw new TypeError('invalid_runtime_params');
+  }
+  if(['agent_file_get','agent_file_set'].includes(operation)&&!['AGENTS.md','SOUL.md','IDENTITY.md','USER.md','BOOTSTRAP.md','MEMORY.md'].includes(params.name))throw new TypeError('runtime_native_file_name_required');
+  if(operation==='agent_file_rollback'){keys(params,['operationId'],['operationId']);if(!/^rtop_[A-Za-z0-9_-]{1,100}$/.test(params.operationId??''))throw new TypeError('invalid_runtime_params');}
+  if(operation==='skill_toggle'){keys(params,['skillKey','enabled'],['skillKey','enabled']);if(typeof params.skillKey!=='string'||!params.skillKey||typeof params.enabled!=='boolean')throw new TypeError('invalid_runtime_params');}
   if (operation === 'agents_list') keys(params, []);
   if (operation === 'models_list') keys(params,['agentId','sessionKey','authProfileId','provider','includeDetails','includeProviderCapabilities','includeDefaultModels','preparedOnly','refresh','view']);
   if (operation === 'models_status') { keys(params,['agentId']);if(params.agentId!==undefined&&!identifier(params.agentId))throw new TypeError('invalid_runtime_params'); }

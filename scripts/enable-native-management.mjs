@@ -1,28 +1,28 @@
 #!/usr/bin/env node
+import {connectBoundNativeGateway} from '../src/remediation/native-gateway-client.js';
+import {readNativeIntent,writeNativeIntent} from '../src/remediation/native-intent.js';
 // Explicit local owner opt-in, never executed by merely connecting monitoring.
 import path from 'node:path';
-import {readFileSync,writeFileSync,renameSync,mkdirSync,lstatSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync,mkdirSync,lstatSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {installUpdateManager} from './install-update-manager.mjs';
 import {createFileCredentialStore} from '../src/auth/credentials.js';
 import {assertNativeProfile} from '../src/remediation/native-executor.js';
-export async function enableNativeManagement({stateDir,endpoint,enabled,environment=process.env,run=execFileSync,install=installUpdateManager}) {
+export async function enableNativeManagement({stateDir,endpoint,enabled,environment=process.env,run=execFileSync,probeRun=run,verifyNativeAccess,install=installUpdateManager}) {
  if(typeof enabled!=='boolean'||!path.isAbsolute(stateDir??'')||environment.OPENCLAW_STATE_DIR!==stateDir||!path.isAbsolute(environment.OPENCLAW_CONFIG_PATH??''))throw Error('EXPLICIT_ACTIVE_PROFILE_REQUIRED');
  const url=new URL(endpoint);if(url.protocol!=='https:'||url.origin!==endpoint)throw Error('INVALID_ENDPOINT');
  const directory=path.join(stateDir,'sidewisp'),file=path.join(directory,'native-management.json');
  mkdirSync(directory,{recursive:true,mode:0o700});const info=lstatSync(directory);if(info.isSymbolicLink()||info.mode&0o077)throw Error('UNSAFE_MANAGEMENT_DIRECTORY');
  const store=createFileCredentialStore({stateDir}),credential=await store.read();if(credential?.status!=='active')throw Error('ACTIVE_CONNECTION_REQUIRED');
  if(enabled){
-  const call=argv=>JSON.parse(run('openclaw',argv,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}));
-  assertNativeProfile(call(['gateway','status','--no-probe','--json']),{stateDir,configPath:environment.OPENCLAW_CONFIG_PATH});
-  const collector=call(['gateway','call','sidewisp.status','--params','{}','--json']);
-  if(collector.endpoint!==endpoint||collector.installation?.installationId!==credential.installationId)throw Error('MANAGEMENT_BINDING_MISMATCH');
+  const call=async argv=>JSON.parse(await probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}));
+  assertNativeProfile(await call(['gateway','status','--no-probe','--json']),{stateDir,configPath:environment.OPENCLAW_CONFIG_PATH});
+  if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:argv=>probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}),stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
  }
  const opt={schema:'sidewisp.native-management.v1',enabled,stateDir,endpoint,installationId:credential.installationId,updatedAtMs:Date.now()};
  const manager=enabled?install({stateDir,endpoint,environment,run,upgrade:true}):null;
- const desired=path.join(directory,'native-desired-state.json');
- if(enabled&&!existsSync(desired))writeFileSync(desired,JSON.stringify({state:'running',endpoint,installationId:credential.installationId,updatedAtMs:Date.now()})+'\n',{mode:0o600,flag:'wx'});
+ if(enabled&&!readNativeIntent({stateDir,endpoint,installationId:credential.installationId,allowMissing:true}))writeNativeIntent({stateDir,endpoint,installationId:credential.installationId,state:'running'});
  const temporary=file+'.'+process.pid+'.tmp';writeFileSync(temporary,JSON.stringify(opt)+'\n',{mode:0o600,flag:'wx'});renameSync(temporary,file);
  return {enabled,installationId:credential.installationId,manager,permissions:'Native agent/config/session/cron/repair/lifecycle operations using this host owner profile. No arbitrary shell or authority change.'};
 }

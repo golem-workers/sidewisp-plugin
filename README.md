@@ -286,3 +286,7 @@ No artifact in this source PR is an official published release.
 Plugin0.2.91 adds an explicitly opt-in Linux OpenClaw configuration executor.
 Monitoring alone remains the default. See [runtime remediation](docs/RUNTIME_REMEDIATION.md)
 for supported settings, restart/rollback semantics, host consent and verification.
+
+## Native management through MCP
+
+Plugin0.2.92 extends the existing independent Linux manager with native agents, files, config, models, cron, sessions, plugins, repair, lifecycle and encrypted provider login. Explicit local owner opt-in and existing native authority are required. See [native management](docs/NATIVE_MANAGEMENT.md). Unit fixtures alone do not establish real Gateway acceptance.

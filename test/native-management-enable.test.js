@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {createFileCredentialStore} from '../src/auth/credentials.js';
+import {enableNativeManagement} from '../scripts/enable-native-management.mjs';
+test('owner opt-in awaits asynchronous probes and native grant before installing or enabling',async t=>{
+ const stateDir=await mkdtemp(path.join(tmpdir(),'native-enable-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));const configPath=path.join(stateDir,'openclaw.json');await writeFile(configPath,'{}');
+ await createFileCredentialStore({stateDir}).write({status:'active',installationId:'sw_ins_fixture_123',secret:'sw_secret_'+'x'.repeat(32)});
+ let probes=0,verified=false,installs=0;
+ const options={stateDir,endpoint:'https://example.test',enabled:true,environment:{OPENCLAW_STATE_DIR:stateDir,OPENCLAW_CONFIG_PATH:configPath},run:()=>{throw Error('Synchronous self-RPC would block Gateway');},probeRun:async(_cmd,argv)=>{await Promise.resolve();probes++;assert.deepEqual(argv,['gateway','status','--no-probe','--json']);return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:stateDir}}},config:{daemon:{path:configPath}}});},verifyNativeAccess:async()=>{await Promise.resolve();verified=true;},install:()=>{assert.equal(verified,true);installs++;return {status:'enabled'};}};
+ await enableNativeManagement(options);assert.equal(probes,1);assert.equal(installs,1);assert.equal(JSON.parse(await readFile(path.join(stateDir,'sidewisp/native-management.json'))).enabled,true);
+ await enableNativeManagement({...options,enabled:false});
+ await assert.rejects(enableNativeManagement({...options,verifyNativeAccess:async()=>{throw Error('native_authorization_required');}}),/native_authorization_required/);
+ assert.equal(installs,1);assert.equal(JSON.parse(await readFile(path.join(stateDir,'sidewisp/native-management.json'))).enabled,false);
+});

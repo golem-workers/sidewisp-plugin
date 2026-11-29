@@ -34,7 +34,7 @@ export function resolveManagedRuntime({serviceStatus,stateDir,configPath}) {
  throw Error('runtime_path_unavailable');
 }
 export function resolveManagedSdkExport({serviceStatus,stateDir,configPath},subpath) {
- if(subpath!=='gateway-runtime')throw Error('runtime_public_sdk_required');
+ if(!['gateway-runtime','config-mutation'].includes(subpath))throw Error('runtime_public_sdk_required');
  const root=resolveManagedRuntime({serviceStatus,stateDir,configPath});
  const pkg=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8'));
  const entry=pkg.exports?.['./plugin-sdk/'+subpath],target=typeof entry==='string'?entry:entry?.import??entry?.default;

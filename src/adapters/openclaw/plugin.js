@@ -572,6 +572,7 @@ export default definePluginEntry({
         workReconciliation: workReconciliation.status(),
         failures: { spool: spoolFailure, spoolCount: spoolFailureCount },
         ...(await collector.status()),
+        serving: {pid:process.pid,port:servingGatewayPort},
       });
     }, { scope: "operator.read" });
 

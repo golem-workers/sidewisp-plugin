@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import {readNativeIntent,writeNativeIntent} from '../src/remediation/native-intent.js';
 import {createNativeLogin} from '../src/remediation/native-login.js';
-import {connectNativeLoginGateway} from '../src/remediation/native-gateway-client.js';
+import {connectNativeLoginGateway,connectBoundNativeGateway} from '../src/remediation/native-gateway-client.js';
 // Private code copy OUTSIDE the replaceable plugin and Gateway service.
 import {readFileSync,writeFileSync,renameSync,existsSync} from 'node:fs';
 import {execFile,execFileSync} from 'node:child_process';
 import {createNativeControlRunner} from '../src/remediation/native-runner.js';
 import {createNativeBackupStore} from '../src/remediation/native-backups.js';
+import {RUNTIME_OPERATIONS} from '../src/remediation/native-catalog.js';
 import {createNativeExecutor} from '../src/remediation/native-executor.js';
 import {promisify} from 'node:util';
 import path from 'node:path';
@@ -27,15 +29,14 @@ const directory=path.join(config.stateDir,'sidewisp'),stateFile=path.join(direct
 const read=file=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{return null;}};
 const save=(file,value)=>{writeFileSync(file+'.manager.tmp',JSON.stringify(value)+'\n',{mode:0o600});renameSync(file+'.manager.tmp',file);};
 const nativeFile=path.join(directory,'native-management.json');
-const desiredFile=path.join(directory,'native-desired-state.json');
 const nativeEnabled=()=>{const opt=read(nativeFile);return opt?.enabled===true&&opt.endpoint===config.endpoint&&opt.stateDir===config.stateDir&&opt.installationId===read(path.join(directory,'installation.json'))?.installationId;};
-const nativeRun=argv=>execFileSync('openclaw',argv,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:1024*1024,env:{...process.env,NO_PROXY:[process.env.NO_PROXY,'127.0.0.1,localhost,::1'].filter(Boolean).join(','),no_proxy:[process.env.no_proxy,'127.0.0.1,localhost,::1'].filter(Boolean).join(',')}});
+const nativeRun=(argv,{gatewayPort}={})=>execFileSync('openclaw',argv,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:1024*1024,env:{...process.env,...(Number.isSafeInteger(gatewayPort)?{OPENCLAW_GATEWAY_PORT:String(gatewayPort)}:{}),NO_PROXY:[process.env.NO_PROXY,'127.0.0.1,localhost,::1'].filter(Boolean).join(','),no_proxy:[process.env.no_proxy,'127.0.0.1,localhost,::1'].filter(Boolean).join(',')}});
 const nativeBackups=createNativeBackupStore({stateDir:config.stateDir,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()}});
 const nativeLogin=createNativeLogin({activity:async value=>save(path.join(directory,'native-auth-active.json'),{active:Boolean(value),expiresAtMs:value?.expiresAtMs??0,endpoint:config.endpoint,installationId:(await store.read())?.installationId}),connect:onClose=>connectNativeLoginGateway({run:nativeRun,stateDir:config.stateDir,configPath:process.env.OPENCLAW_CONFIG_PATH,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},onClose})});
 const nativeExecutor=createNativeExecutor({nativeLogin,backupStore:nativeBackups,stateDir:config.stateDir,configPath:process.env.OPENCLAW_CONFIG_PATH,run:nativeRun,
- callGateway:async(method,params)=>nativeRun(['gateway','call',method,'--params',JSON.stringify(params),'--timeout','15000','--json']),
- readDesiredState:async()=>{const desired=read(desiredFile),credential=await store.read();return desired?.endpoint===config.endpoint&&desired.installationId===credential?.installationId?desired.state:null;},
- saveDesiredState:async state=>save(desiredFile,{state,endpoint:config.endpoint,installationId:(await store.read())?.installationId,updatedAtMs:Date.now()}),
+ callGateway:async(method,params)=>{const scope=Object.values(RUNTIME_OPERATIONS).find(spec=>spec.method===method)?.nativeScope??'operator.read';const client=await connectBoundNativeGateway({run:nativeRun,stateDir:config.stateDir,configPath:process.env.OPENCLAW_CONFIG_PATH,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},scopes:[...new Set(['operator.read',scope])],requiredMethods:method==='sidewisp.status'?[]:[method]});try{return await client.request(method,params);}finally{await client.stopAndWait();}},
+ readDesiredState:async()=>readNativeIntent({stateDir:config.stateDir,endpoint:config.endpoint,installationId:(await store.read())?.installationId,allowMissing:true})?.state??null,
+ saveDesiredState:async state=>writeNativeIntent({stateDir:config.stateDir,endpoint:config.endpoint,installationId:(await store.read())?.installationId,state}),
 });
 const nativeRunner=createNativeControlRunner({stateDir:config.stateDir,endpoint:config.endpoint,credentialProvider:{current:()=>store.read()},
  enabled:nativeEnabled,canExecute:()=>!stopping,execute:nativeExecutor});
@@ -52,7 +53,7 @@ async function tick(){
  if(current.endpoint!==config.endpoint||current.installation?.installationId!==credential.installationId)throw Error('BINDING_MISMATCH');
  if(current.enabled&&current.running&&current.connectionReadiness?.ready)save(path.join(directory,'manager-baseline.json'),{version:current.version,endpoint:current.endpoint,installationId:credential.installationId,stateId:current.connectionReadiness.stateId});
  }catch(e){if(e.message==='BINDING_MISMATCH')throw e;}
- const desired=read(desiredFile);
+ const desired=readNativeIntent({stateDir:config.stateDir,endpoint:config.endpoint,installationId:credential.installationId,allowMissing:true});
  const intentionallyStopped=desired?.state==='stopped'&&desired.endpoint===config.endpoint&&desired.installationId===credential.installationId;
  const attempt=read(stateFile),previous=read(managerFile);
  const report={managerVersion:version,currentVersion:current?.enabled&&current?.running&&current?.connectionReadiness?.ready?current.version:null,status:attempt?.status??(current?'idle':'unavailable'),targetVersion:attempt?.targetVersion??null,revision:attempt?.revision??previous?.revision??null,reasonCode:attempt?.reasonCode??attempt?.errorCode??null};

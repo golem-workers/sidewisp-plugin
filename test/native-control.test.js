@@ -72,3 +72,13 @@ test('native plugin mutations use supported argv and read state instead of parsi
  const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
  for(const pluginId of ['sidewisp','Sidewisp','SIDEWISP'])assert.throws(()=>validateRuntimeOperation('plugin_uninstall',{pluginId,confirm:true,keepFiles:true}),/binding_protected/);
 });
+
+test('native agent instruction files use workspace/hash fences and restore the private pre-change content',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-agent-file-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const original='Original private instructions';let content=original;const backups=new Map();const {createHash}=await import('node:crypto');const hash=()=>createHash('sha256').update(content).digest('hex');
+ const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});
+ const rpc=async(method,p)=>{if(method==='agents.files.get')return {workspace:dir,file:{name:p.name,missing:false,hash:hash(),content}};if(method==='agents.files.set'){assert.equal(p.expectedWorkspace,dir);assert.equal(p.expectedHash,hash());content=p.content;return {ok:true,file:{hash:hash()}};}throw Error('unexpected_method');};
+ const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath,backupStore:{async save(id,value){backups.set(id,structuredClone(value));},async load(id){return backups.get(id);}}});
+ const current=await execute({operation:'agent_file_get',params:{agentId:'main',name:'AGENTS.md'}});
+ const changed=await execute({operation:'agent_file_set',params:{agentId:'main',name:'AGENTS.md',content:'New instructions',expectedWorkspace:current.workspace,expectedHash:current.file.hash}},{operationId:'rtop_file_fixture'});assert.equal(changed.verified,true);assert.equal(content,'New instructions');
+ const restored=await execute({operation:'agent_file_rollback',params:{operationId:'rtop_file_fixture'}});assert.equal(restored.verified,true);assert.equal(content,original);
+});

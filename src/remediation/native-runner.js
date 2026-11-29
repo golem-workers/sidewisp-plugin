@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID,randomBytes } from 'node:crypto';
 import { acquireRuntimeLock } from './runner.js';
 import { signBatch } from '../delivery/uploader.js';
-import { RUNTIME_OPERATIONS, validateRuntimeOperation, sanitizeRuntimeResult } from './native-catalog.js';
+import { RUNTIME_OPERATIONS, validateRuntimeOperation, sanitizeRuntimeResult,RUNTIME_ERROR_CODES } from './native-catalog.js';
 // One result outbox, fenced confirm, no automatic replay of uncertain mutations.
 export function createNativeControlRunner({stateDir,endpoint,credentialProvider,execute,enabled=()=>false,canExecute=()=>true,lockImpl=acquireRuntimeLock,fetchImpl=fetch,now=Date.now,intervalMs=5000,managerVersion='0.2.92'}) {
  const origin=new URL(endpoint).origin,dir=path.join(stateDir,'sidewisp','remediation'),file=path.join(dir,'native-pending.json');
@@ -59,7 +59,7 @@ export function createNativeControlRunner({stateDir,endpoint,credentialProvider,
        const output=sanitizeRuntimeResult(await execute(entry.job.request,{operationId:entry.job.id,ownerId:entry.job.ownerId}));
        if(JSON.stringify(output).length>64000)throw Error('native_result_too_large');
        entry.result={...identity,state:'succeeded',result:output,errorCode:null};
-      }catch(error){const safe=new Set(['managed_active_profile_required','host_activation_busy','configuration_conflict','native_verification_failed','native_operation_rejected','native_plugin_owner_action_required','runtime_management_binding_protected','gateway_start_unverified','gateway_stop_unverified','gateway_restart_unverified','runtime_config_owner_action_required','rollback_conflict','native_backup_missing','gateway_intentionally_stopped','native_auth_session_in_progress','native_authorization_required','native_gateway_sdk_unavailable','native_auth_methods_unavailable','native_auth_session_interrupted','native_auth_wrong_step','native_tls_owner_action_required']);fail(safe.has(error.message)?error.message:'native_operation_failed');}
+      }catch(error){const safe=new Set(RUNTIME_ERROR_CODES);fail(safe.has(error.message)?error.message:'native_operation_failed');}
      }
     }
     await save(entry);
