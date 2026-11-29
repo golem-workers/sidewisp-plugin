@@ -182,8 +182,9 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
         await run(['plugins','uninstall',target.owner,'--force',...(params.keepFiles?['--keep-files']:[])]);
       }else if(action==='reload'){const serving=await rpc('sidewisp.status');boundPort=serving.serving?.port??boundPort;await run(['plugins','reload',params.pluginId,'--json']);}
       else await run(action==='install'?['plugins','install','npm:'+params.packageSpec]:['plugins',action,params.pluginId]);
-      const inventory=json(await run(['plugins','list','--json'])),rows=inventory.plugins??inventory.items??[];
-      const found=Array.isArray(rows)?rows.find(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase()):null;
+      let rows,found;
+      try{const inventory=json(await run(['plugins','list','--json']));rows=inventory.plugins??inventory.items;if(!Array.isArray(rows))throw Error('native_verification_failed');found=rows.find(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase());}
+      catch{return {nativeCommandCompleted:true,configurationVerified:false,verified:false,readbackAvailable:false,status:'native_command_completed_pending_readback',restartMayBeRequired:true};}
       let configurationVerified=false;
       try{if(action==='uninstall') {
         const registry=readNativePluginRegistry(json(await run(['plugins','registry','--json'])));

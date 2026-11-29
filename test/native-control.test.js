@@ -121,3 +121,9 @@ test('oversized pre-existing instruction files are refused before backup or muta
  const execute=createNativeExecutor({run,stateDir:dir,configPath,backupStore:{save:async()=>{writes++;}},callGateway:async method=>{if(method==='agents.files.get')return {workspace:dir,file:{content,hash:'a'.repeat(64)}};writes++;throw Error('must_not_write');}});
  await assert.rejects(execute({operation:'agent_file_set',params:{agentId:'main',name:'AGENTS.md',content:'new',expectedWorkspace:dir,expectedHash:'a'.repeat(64)}},{operationId:'rtop_large'}),/owner_action_required/);assert.equal(writes,0);
 });
+
+test('a failed readback after plugin mutation reports completed command with unknown state, never repeats it',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-readback-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');let writes=0;
+ const run=argv=>{if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});if(argv[1]==='enable'){writes++;return 'Enabled';}throw Error('readback unavailable');};
+ const execute=createNativeExecutor({run,stateDir:dir,configPath,callGateway:async()=>{throw Error('unexpected_rpc');}});const result=await execute({operation:'plugin_enable',params:{pluginId:'fixture'}});assert.equal(writes,1);assert.equal(result.nativeCommandCompleted,true);assert.equal(result.verified,false);assert.equal(result.readbackAvailable,false);assert.equal(result.status,'native_command_completed_pending_readback');
+});
