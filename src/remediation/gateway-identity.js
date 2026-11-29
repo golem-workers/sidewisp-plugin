@@ -1,36 +1,33 @@
 import { createHash } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 
-// Only a loopback, authenticated, read-only Hello is allowed. No RPC, device
-// enrollment or shared identity files. Local Gateway credentials never leave
-// this process and are never included in the journal, errors or cloud result.
-export async function readGatewayIdentity(configApi, { loadSdk = () => import('openclaw/plugin-sdk/gateway-runtime'), timeoutMs = 4000 } = {}) {
+// Core HTTP goes directly to this profile's loopback listener: no DNS, proxy,
+// redirects, Origin, auth credentials or WS/device enrollment. The startup boot
+// marker is intentionally disclosed by Gateway only to direct loopback probes.
+export async function readGatewayIdentity(configApi, { timeoutMs = 4000 } = {}) {
   const config = configApi.current();
   const port = config.gateway?.port ?? 18789;
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535 || config.gateway?.tls?.enabled) throw new Error('runtime_identity_unsupported');
-  const auth = config.gateway?.auth ?? {};
-  if (auth.mode === 'none' || auth.mode === 'trusted-proxy') throw new Error('runtime_identity_unsupported');
-  const token = auth.token, password = auth.password;
-  if (typeof token !== 'string' && typeof password !== 'string') throw new Error('runtime_identity_unsupported');
-  const { GatewayClient } = await loadSdk();
-  if (typeof GatewayClient !== 'function') throw new Error('runtime_identity_unsupported');
-  let client;
-  try {
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      const done = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(new Error('runtime_identity_unavailable')) : resolve(value); };
-      const timer = setTimeout(() => done(true), timeoutMs);
-      try {
-        client = new GatewayClient({ url: `ws://127.0.0.1:${port}`, token: typeof token === 'string' ? token : undefined, password: typeof password === 'string' ? password : undefined,
-          role: 'operator', scopes: [], mode: 'probe', deviceIdentity: null, sharedStateMode: 'read-only',
-          onHelloOk(hello) {
-            const bootId = hello?.server?.bootId;
-            if (typeof bootId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(bootId)) return done(true);
-            done(false, createHash('sha256').update('sidewisp-gateway-boot-v1:' + bootId).digest('hex'));
-          }, onConnectError() { done(true); },
-        });
-        if (typeof client.stopAndWait !== 'function') return done(true);
-        client.start();
-      } catch { done(true); }
+  const deadline = Date.now() + timeoutMs;
+  const get = path => new Promise((resolve, reject) => {
+    const fail = () => reject(new Error('runtime_identity_unavailable'));
+    const request = httpRequest({ hostname: '127.0.0.1', port, path, method: 'GET',
+      headers: { 'X-OpenClaw-Startup-Boot-Id': '1' }, signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) }, response => {
+      if (response.statusCode !== 200) { response.resume(); fail(); return; }
+      let bytes = 0; const chunks = [];
+      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) { request.destroy(); fail(); } else chunks.push(chunk); });
+      response.on('error', fail);
+      response.on('end', () => { try { resolve(path === '/readyz' ? true : JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { fail(); } });
     });
-  } finally { if (client?.stopAndWait) await client.stopAndWait({ timeoutMs: 1000 }).catch(() => {}); }
+    request.on('error', fail); request.end();
+  });
+  const parseBoot = value => {
+    if (value?.status !== 'started' || typeof value.gatewayBootId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value.gatewayBootId)) throw new Error('runtime_identity_unavailable');
+    return value.gatewayBootId;
+  };
+  const before = parseBoot(await get('/startupz'));
+  await get('/readyz'); // HTTP 200 is Gateway's documented readiness signal.
+  const after = parseBoot(await get('/startupz'));
+  if (before !== after) throw new Error('runtime_identity_unavailable');
+  return createHash('sha256').update('sidewisp-gateway-boot-v1:' + after).digest('hex');
 }

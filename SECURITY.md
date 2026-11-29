@@ -46,10 +46,10 @@ The supported numeric fields are listed in docs/RUNTIME_REMEDIATION.md. This
 capability changes runtime settings and requests a gateway restart. It requires
 a new explicit MCP `remediations.host.execute` grant plus reviewed action
 approval. It does not execute prompts, shell commands, provider calls or edits
-to credentials, networking, plugins, permissions or arbitrary files. An existing
-local Gateway credential may be used only for a loopback read-only Hello to
-verify the kernel bootId; it is never exposed, persisted, or sent to Sidewisp.
-Rejected auth, missing identity support and TLS are not bypassed.
+to credentials, networking, plugins, permissions or arbitrary files. A direct
+loopback-only native startup/readiness probe verifies the kernel bootId without
+credentials, RPC, proxy, Origin or redirects. Missing identity support, readiness
+failures and TLS are not bypassed.
 
 A durable journal and touched-field backup stay owner-only on the host. The
 server trusts the bound host credential's typed result, not an AI claim. Neither

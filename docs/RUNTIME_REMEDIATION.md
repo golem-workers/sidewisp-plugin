@@ -5,8 +5,8 @@ explicitly enable `plugins.entries.sidewisp.config.remoteRemediation: true` in t
 owner's configuration and restart/reload the plugin. This permits only the closed
 `runtime_config_patch_v1` plan. It requires the public transactional config API
 `runtime.config.current/mutateConfigFile`, `afterWrite: {mode: 'restart', reason}`,
-SDK `readConfigFileSnapshotForWrite`, and public `GatewayClient` from
-`openclaw/plugin-sdk/gateway-runtime` with `HelloOk.server.bootId`. Unsupported hosts must not be called
+SDK `readConfigFileSnapshotForWrite`, and the native Gateway loopback
+`/startupz` boot identity probe (tested OpenClaw2026.11.12). Unsupported hosts must not be called
 verified. Native `flock` at `/usr/bin/flock` supplies process-safe locking; no new
 listener, shell interpreter, model invocation or dependency is added.
 
@@ -54,12 +54,11 @@ Gateway for its normal restart; no service name/PID is supplied by the cloud.
 
 Success requires both a new service generation and a changed genuine Gateway
 kernel bootId plus source and active config readback. A new runner UUID or
-plugin hot reload alone is not a restart. The bootId is obtained with an
-existing authenticated loopback-only read-only Gateway Hello, no RPC or new
-device identity. Only a hash is journaled; local Gateway credentials are never
-sent to Sidewisp or stored in these files. An absent bootId, denied local auth,
-unresolved auth SecretRef or TLS profile is unsupported by this verifier: do
-not weaken Gateway security to work around that limitation.
+plugin hot reload alone is not a restart. The bootId is obtained by direct core-HTTP loopback GET /startupz with
+X-OpenClaw-Startup-Boot-Id:1, then readiness HTTP200 and a second matching
+startup identity. No credentials, Origin, proxy, redirect or RPC are used.
+Only a hash is journaled. A missing marker, unready Gateway or TLS profile
+is unsupported: never weaken Gateway security to work around it.
 This also ensures Sidewisp intervals are recreated, not merely written to disk.
 A missing restart or readback mismatch remains uncertain and can end in
 verification_failed. A rollback may still be attempted from that state: it needs
