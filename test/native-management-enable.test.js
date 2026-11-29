@@ -9,7 +9,7 @@ test('owner opt-in awaits asynchronous probes and native grant before installing
  const stateDir=await mkdtemp(path.join(tmpdir(),'native-enable-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));const configPath=path.join(stateDir,'openclaw.json');await writeFile(configPath,'{}');
  await createFileCredentialStore({stateDir}).write({status:'active',installationId:'sw_ins_fixture_123',secret:'sw_secret_'+'x'.repeat(32)});
  let probes=0,verified=false,installs=0;
- const options={stateDir,endpoint:'https://example.test',enabled:true,environment:{OPENCLAW_STATE_DIR:stateDir,OPENCLAW_CONFIG_PATH:configPath},run:()=>{throw Error('Synchronous self-RPC would block Gateway');},probeRun:async(_cmd,argv)=>{await Promise.resolve();probes++;assert.deepEqual(argv,['gateway','status','--no-probe','--json']);return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:stateDir}}},config:{daemon:{path:configPath}}});},verifyNativeAccess:async()=>{await Promise.resolve();verified=true;},install:()=>{assert.equal(verified,true);installs++;return {status:'enabled'};}};
+ const options={stateDir,endpoint:'https://example.test',enabled:true,environment:{OPENCLAW_STATE_DIR:stateDir,OPENCLAW_CONFIG_PATH:configPath},run:()=>{throw Error('Synchronous self-RPC would block Gateway');},probeRun:async(_cmd,argv,options)=>{assert.equal(options.timeout,120000);await Promise.resolve();probes++;assert.deepEqual(argv,['gateway','status','--no-probe','--json']);return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:stateDir}}},config:{daemon:{path:configPath}}});},verifyNativeAccess:async()=>{await Promise.resolve();verified=true;},install:()=>{assert.equal(verified,true);installs++;return {status:'enabled'};}};
  await enableNativeManagement(options);assert.equal(probes,1);assert.equal(installs,1);assert.equal(JSON.parse(await readFile(path.join(stateDir,'sidewisp/native-management.json'))).enabled,true);
  await enableNativeManagement({...options,enabled:false});
  await assert.rejects(enableNativeManagement({...options,verifyNativeAccess:async()=>{throw Error('native_authorization_required');}}),/native_authorization_required/);
@@ -28,4 +28,24 @@ test('the owner management tool is declared in the native manifest contract',asy
  const manifest=JSON.parse(await readFile(new URL('../openclaw.plugin.json',import.meta.url),'utf8'));let factory,options;
  registerNativeManagementTool({registerTool(value,opts){factory=value;options=opts;}},{stateDir:'/fixture',endpoint:'https://example.test',enable:async()=>({enabled:true})});
  assert.ok(manifest.contracts.tools.includes(options.name));assert.ok(manifest.contracts.tools.includes(factory({senderIsOwner:true}).name));assert.equal(factory({senderIsOwner:false}),null);
+});
+
+
+test('preflight timeout preserves disabled state and never installs a manager',async t=>{
+ const stateDir=await mkdtemp(path.join(tmpdir(),'native-enable-timeout-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));const configPath=path.join(stateDir,'openclaw.json');await writeFile(configPath,'{}');
+ await createFileCredentialStore({stateDir}).write({status:'active',installationId:'sw_ins_fixture_123',secret:'sw_secret_'+'x'.repeat(32)});
+ const options={stateDir,endpoint:'https://example.test',environment:{OPENCLAW_STATE_DIR:stateDir,OPENCLAW_CONFIG_PATH:configPath},install:()=>{assert.fail('must not install on failed preflight');}};
+ await enableNativeManagement({...options,enabled:false});
+ for(const failure of [{code:'ETIMEDOUT'},{killed:true,signal:'SIGTERM'}]){
+  await assert.rejects(enableNativeManagement({...options,enabled:true,probeRun:async(_cmd,_argv,opts)=>{assert.equal(opts.timeout,120000);throw Object.assign(Error('private diagnostic'),failure);}}),/native_management_preflight_timeout/);
+  assert.equal(JSON.parse(await readFile(path.join(stateDir,'sidewisp/native-management.json'))).enabled,false);
+ }
+ await assert.rejects(enableNativeManagement({...options,enabled:true,probeRun:async()=>{throw Error('not_a_timeout');}}),/not_a_timeout/);
+});
+
+test('owner tool reports a sanitized preflight timeout distinctly',async()=>{
+ const {registerNativeManagementTool}=await import('../src/adapters/openclaw/management-tool.js');let factory;
+ registerNativeManagementTool({registerTool(value){factory=value;}},{stateDir:'/fixture',endpoint:'https://example.test',enable:async()=>{throw Error('native_management_preflight_timeout');}});
+ const result=await factory({senderIsOwner:true}).execute('fixture',{enabled:true});
+ assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error,'native_management_preflight_timeout');
 });

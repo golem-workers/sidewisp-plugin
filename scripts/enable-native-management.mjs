@@ -16,9 +16,12 @@ export async function enableNativeManagement({stateDir,endpoint,enabled,environm
  mkdirSync(directory,{recursive:true,mode:0o700});const info=lstatSync(directory);if(info.isSymbolicLink()||info.mode&0o077)throw Error('UNSAFE_MANAGEMENT_DIRECTORY');
  const store=createFileCredentialStore({stateDir}),credential=await store.read();if(credential?.status!=='active')throw Error('ACTIVE_CONNECTION_REQUIRED');
  if(enabled){
-  const call=async argv=>JSON.parse(await probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}));
+  // Native CLI startup can exceed 30s on slow hosts. Keep a finite deadline
+  // and distinguish it from missing authority; never persist opt-in on timeout.
+  const probe=async argv=>{try{return await probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:120000});}catch(error){if(error.code==='ETIMEDOUT'||(error.killed===true&&error.signal==='SIGTERM'))throw Error('native_management_preflight_timeout');throw error;}};
+  const call=async argv=>JSON.parse(await probe(argv));
   assertNativeProfile(await call(['gateway','status','--no-probe','--json']),{stateDir,configPath:environment.OPENCLAW_CONFIG_PATH});
-  if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:argv=>probeRun('openclaw',argv,{env:environment,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000}),stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},requireReady:true,scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
+  if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:probe,stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},requireReady:true,scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
  }
  const opt={schema:'sidewisp.native-management.v1',enabled,stateDir,endpoint,installationId:credential.installationId,updatedAtMs:Date.now()};
  const manager=enabled?install({stateDir,endpoint,environment,run,upgrade:true}):null;
@@ -30,5 +33,5 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  const args=process.argv.slice(2);if(args.length!==2||!['--enable','--disable'].includes(args[1]))throw Error('USAGE_ENDPOINT_ENABLE_OR_DISABLE_REQUIRED');
  enableNativeManagement({stateDir:process.env.OPENCLAW_STATE_DIR,endpoint:args[0],enabled:args[1]==='--enable'})
   .then(result=>console.log(JSON.stringify(result)))
-  .catch(()=>{console.error(JSON.stringify({error:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;});
+  .catch(error=>{console.error(JSON.stringify({error:error.message==='native_management_preflight_timeout'?error.message:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;});
 }
