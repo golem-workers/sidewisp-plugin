@@ -22,3 +22,10 @@ test('native management tool graph supports the native synchronous ESM loader',a
  const result=execFileSync(process.execPath,['-e','const module = require(process.argv[1]); if (typeof module.registerNativeManagementTool !== "function") process.exit(1);',modulePath],{encoding:'utf8'});
  assert.equal(result,'');
 });
+
+test('the owner management tool is declared in the native manifest contract',async()=>{
+ const {readFile}=await import('node:fs/promises');const {registerNativeManagementTool}=await import('../src/adapters/openclaw/management-tool.js');
+ const manifest=JSON.parse(await readFile(new URL('../openclaw.plugin.json',import.meta.url),'utf8'));let factory,options;
+ registerNativeManagementTool({registerTool(value,opts){factory=value;options=opts;}},{stateDir:'/fixture',endpoint:'https://example.test',enable:async()=>({enabled:true})});
+ assert.ok(manifest.contracts.tools.includes(options.name));assert.ok(manifest.contracts.tools.includes(factory({senderIsOwner:true}).name));assert.equal(factory({senderIsOwner:false}),null);
+});
