@@ -13,3 +13,13 @@ export function writeNativeIntent({stateDir,endpoint,installationId,state,nowMs=
  const temporary=location(stateDir)+'.'+randomUUID()+'.tmp',fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
  try{writeFileSync(fd,JSON.stringify(value)+'\n');fsyncSync(fd);}finally{closeSync(fd);}renameSync(temporary,location(stateDir));const parent=openSync(directory,constants.O_RDONLY);try{fsyncSync(parent);}finally{closeSync(parent);}return value;
 }
+
+export function assertNativeMaintenanceAllowed(options) {
+ let fd,management;try {
+  fd=openSync(path.join(options.stateDir,'sidewisp','native-management.json'),constants.O_RDONLY|constants.O_NOFOLLOW);const info=fstatSync(fd);
+  if(!info.isFile()||info.mode&0o077||info.size>16000)throw Error('native_intent_unavailable');management=JSON.parse(readFileSync(fd,'utf8'));
+  if(management?.schema!=='sidewisp.native-management.v1'||typeof management.enabled!=='boolean'||management.stateDir!==options.stateDir||management.endpoint!==options.endpoint||management.installationId!==options.installationId)throw Error('native_intent_unavailable');
+ }catch(error){if(error.code!=='ENOENT')throw Error('native_intent_unavailable');}finally{if(fd!==undefined)closeSync(fd);}
+ const intent=readNativeIntent({...options,allowMissing:management?.enabled!==true});
+ if(intent?.state==='stopped')throw Error('NATIVE_GATEWAY_INTENTIONALLY_STOPPED');return intent;
+}

@@ -18,6 +18,7 @@ export const RUNTIME_OPERATIONS = Object.freeze({
   agent_file_get: {readOnly:true,...rpc('agents.files.get')},
   agent_file_set: {readOnly:false,...rpc('agents.files.set','operator.admin')},
   agent_file_rollback: {readOnly:false,transport:'agent-file-rollback'},
+  skill_install: {readOnly:false,...rpc('skills.install','operator.admin')},
   skill_toggle: {readOnly:false,...rpc('skills.update','operator.admin')},
   agents_list: { readOnly: true, ...rpc('agents.list') },
   agent_create: { readOnly: false, ...rpc('agents.create', 'operator.admin') },
@@ -83,7 +84,7 @@ export function validateRuntimeOperation(operation, params = {}) {
   const spec = RUNTIME_OPERATIONS[operation];
   if (!spec || !Object.hasOwn(RUNTIME_OPERATIONS, operation) || !plain(params) || Buffer.byteLength(JSON.stringify(params)) > 24000) throw new TypeError('invalid_runtime_operation');
   validateRuntimeJson(params);
-  if (spec.transport === 'cli' || spec.transport === 'inventory' || spec.transport === 'lifecycle' || spec.transport === 'doctor-repair') keys(params, []);
+  if (spec.transport === 'cli' && operation!=='plugins_list' || spec.transport === 'inventory' || spec.transport === 'lifecycle' || spec.transport === 'doctor-repair') keys(params, []);
   if(spec.transport==='plugin-inspect'){keys(params,['pluginId'],['pluginId']);if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId))throw new TypeError('invalid_runtime_params');}
   if (spec.transport === 'plugin') {
     if(operation==='plugin_install') {
@@ -96,6 +97,7 @@ export function validateRuntimeOperation(operation, params = {}) {
       if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||params.pluginId.toLowerCase()==='sidewisp')throw new TypeError('runtime_management_binding_protected');
     }
   }
+  if(operation==='plugins_list'){keys(params,['limit','offset']);if(params.limit!==undefined&&(!Number.isSafeInteger(params.limit)||params.limit<1||params.limit>100)||params.offset!==undefined&&(!Number.isSafeInteger(params.offset)||params.offset<0||params.offset>10000))throw new TypeError('invalid_runtime_params');}
   if(operation==='provider_auth_options')keys(params,['agentId']);
   if(spec.transport==='provider-auth') {
     if(operation==='provider_auth_begin') {
@@ -114,9 +116,24 @@ export function validateRuntimeOperation(operation, params = {}) {
     if (!plain(params.patch) || !Object.keys(params.patch).length || typeof params.baseHash !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/.test(params.baseHash)) throw new TypeError('invalid_runtime_params');
     // Native authority/security, host binding and plugin code require their own
     // owner authorization flows; config editing must not grant itself powers.
-    if (Object.keys(params.patch).some(k => !['agents','models','session','messages','cron','skills','channels'].includes(k))) throw new TypeError('runtime_config_owner_action_required');
+    if (Object.keys(params.patch).some(k => !['agents','models','session','messages','cron','skills','channels','plugins'].includes(k))) throw new TypeError('runtime_config_owner_action_required');
     const rejectEmpty=value=>{if(plain(value)){if(!Object.keys(value).length)throw new TypeError('runtime_empty_patch_object');for(const nested of Object.values(value))rejectEmpty(nested);}};rejectEmpty(params.patch);
-    if (Object.hasOwn(params.patch,'agents') && (!plain(params.patch.agents) || Object.keys(params.patch.agents).some(k => k !== 'defaults'))) throw new TypeError('runtime_use_native_agent_operation');
+    if (Object.hasOwn(params.patch,'agents')) {
+      if(!plain(params.patch.agents)||Object.keys(params.patch.agents).some(k=>!['defaults','entries'].includes(k)))throw new TypeError('runtime_use_native_agent_operation');
+      if(Object.hasOwn(params.patch.agents,'entries')) {
+        const entries=params.patch.agents.entries;
+        if(!plain(entries)||!Object.keys(entries).length||Object.entries(entries).some(([id,entry])=>!identifier(id)||!plain(entry)||!Object.keys(entry).length||Object.hasOwn(entry,'id')))throw new TypeError('runtime_use_native_agent_operation');
+      }
+    }
+    for(const settings of [params.patch.agents?.defaults,...Object.values(params.patch.agents?.entries??{})])if(plain(settings)) {
+      if(Object.keys(settings).some(k=>['nativeRuntimeConsent','newSessionPermissionMode','sandbox','tools','heartbeat'].includes(k)))throw new TypeError('runtime_config_owner_action_required');
+      if(settings.subagents&&(!plain(settings.subagents)||Object.keys(settings.subagents).some(k=>!['model','thinking','maxConcurrent','runTimeoutSeconds','announceTimeoutMs','archiveAfterMinutes','maxSpawnDepth','maxChildrenPerAgent'].includes(k))))throw new TypeError('runtime_config_owner_action_required');
+    }
+    if(Object.hasOwn(params.patch,'plugins')) {
+      const plugins=params.patch.plugins;
+      if(!plain(plugins)||Object.keys(plugins).join(',')!=='entries'||!plain(plugins.entries)||!Object.keys(plugins.entries).length)throw new TypeError('runtime_config_owner_action_required');
+      for(const [id,entry] of Object.entries(plugins.entries))if(!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id)||id.toLowerCase()==='sidewisp'||!plain(entry)||Object.keys(entry).join(',')!=='config'||entry.config!==null&&(!plain(entry.config)||!Object.keys(entry.config).length))throw new TypeError('runtime_management_binding_protected');
+    }
   }
   if(operation==='agent_files_list')keys(params,['agentId'],['agentId']);
   if(operation==='agent_file_get')keys(params,['agentId','name'],['agentId','name']);
@@ -126,6 +143,10 @@ export function validateRuntimeOperation(operation, params = {}) {
   }
   if(['agent_file_get','agent_file_set'].includes(operation)&&!['AGENTS.md','SOUL.md','IDENTITY.md','USER.md','BOOTSTRAP.md','MEMORY.md'].includes(params.name))throw new TypeError('runtime_native_file_name_required');
   if(operation==='agent_file_rollback'){keys(params,['operationId'],['operationId']);if(!/^rtop_[A-Za-z0-9_-]{1,100}$/.test(params.operationId??''))throw new TypeError('invalid_runtime_params');}
+  if(operation==='skill_install') {
+    keys(params,['agentId','source','slug','version','confirmInstall'],['agentId','source','slug','version','confirmInstall']);
+    if(!identifier(params.agentId)||params.source!=='clawhub'||params.confirmInstall!==true||typeof params.slug!=='string'||!/^@?[a-z0-9][a-z0-9_-]{0,79}\/[a-z0-9][a-z0-9_-]{0,79}$/.test(params.slug)||typeof params.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(params.version))throw new TypeError('runtime_pinned_registry_package_required');
+  }
   if(operation==='skill_toggle'){keys(params,['skillKey','enabled'],['skillKey','enabled']);if(typeof params.skillKey!=='string'||!params.skillKey||typeof params.enabled!=='boolean')throw new TypeError('invalid_runtime_params');}
   if (operation === 'agents_list') keys(params, []);
   if (operation === 'models_list') keys(params,['agentId','sessionKey','authProfileId','provider','includeDetails','includeProviderCapabilities','includeDefaultModels','preparedOnly','refresh','view']);
@@ -145,7 +166,7 @@ export function validateRuntimeOperation(operation, params = {}) {
   if (operation === 'sessions_list') keys(params, ['limit','activeMinutes','includeGlobal','includeUnknown','agentId','label','spawnedBy']);
   if (operation === 'session_reset') keys(params, ['key','agentId','reason','expectedSessionId'], ['key']);
   if (operation === 'session_delete') keys(params, ['key','agentId','deleteTranscript','expectedSessionId','expectedLifecycleRevision','expectedSessionUpdatedAt','emitLifecycleHooks','archivedOnly'], ['key']);
-  if (operation === 'skills_status') keys(params, ['agentId']);
+  if (operation === 'skills_status') keys(params, ['agentId','refresh']);
   if (operation === 'cron_add' || operation === 'cron_update') {
     const job=operation==='cron_add'?params:params.patch;
     if (!plain(job)) throw new TypeError('invalid_runtime_params');

@@ -1,3 +1,4 @@
+import {readNativePluginRegistry,nativePluginOwner,pinnedNpmPluginMatches} from './native-plugins.js';
 import {createHash} from 'node:crypto';
 import {inverseConfigPatch,configArrayReplacePaths,fieldAt,createdConfigGuardsMatch} from './native-config-plan.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -5,7 +6,10 @@ import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import { RUNTIME_OPERATIONS, validateRuntimeOperation, sanitizeRuntimeResult } from './native-catalog.js';
 import { coldActivateOpenClaw, startStoppedOpenClaw } from '../../scripts/cold-activate-openclaw.mjs';
-const roots=['agents','models','session','messages','cron','skills','channels'];
+const compactPlugin=plugin=>Object.fromEntries(['id','name','version','enabled','status','origin'].filter(key=>plugin?.[key]!==undefined).map(key=>[key,typeof plugin[key]==='string'?plugin[key].slice(0,256):plugin[key]]));
+const compactPlugins=(inventory,{limit=50,offset=0}={})=>{const rows=inventory.plugins??inventory.items;if(!Array.isArray(rows))throw Error('native_verification_failed');return {plugins:rows.slice(offset,offset+limit).map(compactPlugin),total:rows.length,offset,nextOffset:offset+limit<rows.length?offset+limit:null};};
+const compactInventory=(value,field,keys,limit)=>{const rows=Array.isArray(value)?value:value?.[field];if(!Array.isArray(rows))return {available:false};return {[field]:rows.slice(0,limit).map(row=>Object.fromEntries(keys.filter(key=>row[key]!==undefined).map(key=>[key,typeof row[key]==='string'?row[key].slice(0,256):typeof row[key]==='object'?null:row[key]]))),total:rows.length,truncated:rows.length>limit};};
+const roots=['agents','models','session','messages','cron','skills','channels','plugins'];
 const json=value=>typeof value==='string'?JSON.parse(value):value;
 const matches=(current,patch)=>Object.entries(patch).every(([key,value])=>value===null ? current?.[key]===undefined || current?.[key]===null : value && typeof value==='object' && !Array.isArray(value) ? Object.keys(value).length?matches(current?.[key],value):Boolean(current?.[key]&&typeof current[key]==='object'&&!Array.isArray(current[key])&&!Object.keys(current[key]).length) : isDeepStrictEqual(current?.[key],value));
 export function assertNativeProfile(status,{stateDir,configPath}) {
@@ -38,6 +42,7 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       if(!backupStore)throw Error('native_backup_missing');let backup,backupId,write;
       if(operation==='agent_file_set') {
         const before=await rpc('agents.files.get',{agentId:params.agentId,name:params.name});
+        if(typeof before.file?.content==='string'&&Buffer.byteLength(before.file.content)>16000)throw Error('runtime_config_owner_action_required');
         if(before.workspace!==params.expectedWorkspace)throw Error('configuration_conflict');
         if(before.file?.missing?params.expectedMissing!==true:before.file?.hash!==params.expectedHash)throw Error('configuration_conflict');
         backup={schema:'sidewisp.native-agent-file-backup.v1',agentId:params.agentId,name:params.name,workspace:before.workspace,before:before.file};backupId=operationId;
@@ -45,6 +50,7 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       }else{
         backupId=params.operationId;backup=await backupStore.load(backupId);
         if(backup.schema!=='sidewisp.native-agent-file-backup.v1'||backup.before?.missing||typeof backup.before?.content!=='string'||!backup.afterHash)throw Error('native_backup_missing');
+        if(Buffer.byteLength(backup.before.content)>16000)throw Error('runtime_config_owner_action_required');
         const current=await rpc('agents.files.get',{agentId:backup.agentId,name:backup.name});
         if(current.workspace!==backup.workspace||current.file?.hash!==backup.afterHash)throw Error('rollback_conflict');
         write={agentId:backup.agentId,name:backup.name,content:backup.before.content,expectedWorkspace:backup.workspace,expectedHash:current.file.hash};
@@ -55,12 +61,20 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       const verified=after.workspace===write.expectedWorkspace&&after.file?.hash===expected&&after.file?.content===write.content;
       return {agentId:write.agentId,name:write.name,hash:after.file?.hash,verified,backupId,rollbackAvailable:!backup.before?.missing,status:verified?(operation==='agent_file_rollback'?'rolled_back':'applied'):'native_command_completed_pending_readback'};
     }
+    if(operation==='skill_install') {
+      const {confirmInstall,...requested}=params;
+      const native=await rpc('skills.install',{...requested,force:false});
+      if(native.ok!==true||native.error)throw Error('native_operation_rejected');
+      const after=await rpc('skills.status',{agentId:params.agentId,refresh:true});
+      const installed=(after.skills??[]).find(skill=>skill.slug===params.slug||typeof native.targetDir==='string'&&(skill.baseDir===native.targetDir||typeof skill.filePath==='string'&&path.dirname(skill.filePath)===native.targetDir));
+      return {slug:params.slug,version:params.version,agentId:params.agentId,verified:Boolean(installed&&native.slug===params.slug&&native.version===params.version),status:installed&&native.slug===params.slug&&native.version===params.version?'installed':'native_command_completed_pending_readback',native:sanitizeRuntimeResult(native)};
+    }
     if(operation==='skill_toggle') {
       const native=await rpc('skills.update',params);if(native.ok===false||native.error)throw Error('native_operation_rejected');
       const current=await rpc('config.get');const verified=current.config?.skills?.entries?.[params.skillKey]?.enabled===params.enabled&&Boolean(current.configRevisionHash&&current.configRevisionHash===current.appliedConfigHash);
       return {skillKey:params.skillKey,enabled:params.enabled,verified,status:verified?'applied':'native_command_completed_pending_readback'};
     }
-    if(spec.transport==='inventory')return {platform:process.platform,declaredOperations:Object.keys(RUNTIME_OPERATIONS),nativeVersion:String(await run(['--version'])).trim(),capabilityNote:'Declared operations are checked by this exact native host at execution; missing methods or authority are never bypassed.',gateway:sanitizeRuntimeResult(beforeStatus),agents:await rpc('agents.list'),models:await rpc('models.list',{preparedOnly:true}),plugins:json(await run(['plugins','list','--json'])),secretInput:'host environment SecretRefs; native provider login when required'};
+    if(spec.transport==='inventory')return {platform:process.platform,declaredOperations:Object.keys(RUNTIME_OPERATIONS),nativeVersion:String(await run(['--version'])).trim(),capabilityNote:'Declared operations are checked by this exact native host at execution; missing methods or authority are never bypassed.',gateway:sanitizeRuntimeResult(beforeStatus),agents:compactInventory(await rpc('agents.list'),'agents',['id','name','workspace','model'],50),models:compactInventory(await rpc('models.list',{preparedOnly:true}),'models',['id','ref','name','provider','contextWindow','maxTokens','reasoning'],50),plugins:compactPlugins(json(await run(['plugins','list','--json'])),{limit:25}),secretInput:'host environment SecretRefs; native provider login when required'};
     if(spec.transport==='config-read') {
       const current=await rpc('config.get');
       return {baseHash:current.hash,configRevisionHash:current.configRevisionHash,appliedConfigHash:current.appliedConfigHash,settings:Object.fromEntries(roots.filter(key=>current.config?.[key]!==undefined).map(key=>[key,current.config[key]])),secretsRedacted:true};
@@ -101,6 +115,13 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       if(operation==='config_patch') {
         if(before.hash!==params.baseHash)throw Error('configuration_conflict');
         patch=params.patch;backupId=operationId;
+        if(patch.agents?.entries)for(const id of Object.keys(patch.agents.entries)) {
+          if(!beforeSource.agents?.entries?.[id]||Array.isArray(beforeSource.agents?.list))throw Error('runtime_config_owner_action_required');
+        }
+        if(patch.plugins?.entries) {
+          const inventory=json(await run(['plugins','list','--json']));
+          for(const id of Object.keys(patch.plugins.entries))if(!(inventory.plugins??[]).some(plugin=>plugin.id===id))throw Error('runtime_config_owner_action_required');
+        }
         const createdPaths=[];const restore=inverseConfigPatch(beforeSource,patch,[],createdPaths);
         if(JSON.stringify(restore).includes('__OPENCLAW_REDACTED__'))throw Error('runtime_config_owner_action_required');
         backup={schema:'sidewisp.native-config-backup.v1',before:restore,after:patch,createdPaths,createdAtMs:Date.now()};
@@ -141,32 +162,31 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
     if(spec.transport==='plugin-inspect')return {native:sanitizeRuntimeResult(json(await run(['plugins','inspect',params.pluginId,'--runtime','--json'])))};
     if(spec.transport==='plugin') {
       const action=operation.slice('plugin_'.length);
+      let removedOwner;
+      if(action==='install')readNativePluginRegistry(json(await run(['plugins','registry','--json'])));
       if(action==='uninstall') {
-        const config=await rpc('config.get'),installs=config.config?.plugins?.installs??{};
-        const own=Object.entries(installs).find(([id])=>id.toLowerCase()==='sidewisp')?.[1];
-        const registered=Object.entries(installs).find(([id])=>id.toLowerCase()===params.pluginId.toLowerCase());
-        if(!registered||!path.isAbsolute(registered[1]?.installPath??'')||!path.isAbsolute(own?.installPath??''))throw Error('native_plugin_owner_action_required');
-        const target=realpathSync(registered[1].installPath),protectedRoot=realpathSync(own.installPath);
-        if(target===protectedRoot||protectedRoot.startsWith(target+path.sep)||target.startsWith(protectedRoot+path.sep))throw Error('runtime_management_binding_protected');
-        // --force only acknowledges this exact uninstall prompt. Native auth,
-        // owner, lease/drain and storage policy remain enforced by OpenClaw.
-        await run(['plugins','uninstall',registered[0],'--force',...(params.keepFiles?['--keep-files']:[])]);
+        const registry=readNativePluginRegistry(json(await run(['plugins','registry','--json'])));
+        const target=nativePluginOwner(registry,params.pluginId,{uninstall:true});removedOwner=target.owner;
+        // --force acknowledges only the caller's typed uninstall confirmation;
+        // native owner, lease/drain and storage checks are still authoritative.
+        await run(['plugins','uninstall',target.owner,'--force',...(params.keepFiles?['--keep-files']:[])]);
       }else if(action==='reload'){const serving=await rpc('sidewisp.status');boundPort=serving.serving?.port??boundPort;await run(['plugins','reload',params.pluginId,'--json']);}
       else await run(action==='install'?['plugins','install','npm:'+params.packageSpec]:['plugins',action,params.pluginId]);
       const inventory=json(await run(['plugins','list','--json'])),rows=inventory.plugins??inventory.items??[];
       const found=Array.isArray(rows)?rows.find(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase()):null;
       let configurationVerified=false;
-      if(action==='uninstall') {
-        const config=await rpc('config.get');
-        const removed=!Object.keys(config.config?.plugins?.installs??{}).some(id=>id.toLowerCase()===params.pluginId.toLowerCase());
-        configurationVerified=removed&&(!found||found.enabled===false||found.status==='disabled');
+      try{if(action==='uninstall') {
+        const registry=readNativePluginRegistry(json(await run(['plugins','registry','--json'])));
+        const removed=!Object.hasOwn(registry.installRecords,removedOwner);
+        configurationVerified=removed&&rows.filter(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase()).every(plugin=>plugin.enabled===false||plugin.status==='disabled');
       }else if(action==='enable')configurationVerified=Boolean(found&&(found.enabled===true||found.status==='loaded'));
       else if(action==='disable')configurationVerified=Boolean(found&&(found.enabled===false||found.status==='disabled'));
-      else if(action==='install'){const config=await rpc('config.get');const install=Object.entries(config.config?.plugins?.installs??{}).find(([id])=>id.toLowerCase()===params.pluginId.toLowerCase())?.[1];configurationVerified=Boolean(found&&found.version===params.packageSpec.split('@').at(-1)&&install?.source==='npm'&&[params.packageSpec,'npm:'+params.packageSpec].includes(install.spec));}
-      return {inventory:sanitizeRuntimeResult(inventory),configurationVerified,verified:false,status:configurationVerified?'configuration_applied_runtime_readback_required':'native_command_completed_pending_readback',restartMayBeRequired:true};
+      else if(action==='install'){const registry=readNativePluginRegistry(json(await run(['plugins','registry','--json'])));configurationVerified=Boolean(found&&pinnedNpmPluginMatches(registry,params.pluginId,params.packageSpec));}}catch{configurationVerified=false;}
+      return {plugin:found?compactPlugin(found):null,configurationVerified,verified:false,status:configurationVerified?'configuration_applied_runtime_readback_required':'native_command_completed_pending_readback',restartMayBeRequired:true};
     }
     if(spec.transport==='cli') {
       const value=json(await run(spec.argv));
+      if(operation==='plugins_list')return {status:'read',...compactPlugins(value,params)};
       return {status:operation==='doctor_repair'?'native_repair_completed':'read',native:sanitizeRuntimeResult(value),rollback:operation==='doctor_repair'?'Use native doctor recovery/backup evidence. This operation has no universal undo.':undefined};
     }
     const native=await rpc(spec.method,params);
@@ -179,8 +199,8 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       if(operation==='agent_delete' ? Boolean(found) : !found)throw Error('native_verification_failed');
       let verified=true;
       if(found&&operation!=='agent_delete') {
-        let source;try{source=(await rpc('config.get')).config?.agents?.list?.find(row=>row.id===agentId);}catch{}
-        const projection={name:found.name??found.identity?.name??source?.name??source?.identity?.name,workspace:found.workspace??source?.workspace,model:found.model??source?.model,emoji:found.emoji??found.identity?.emoji??source?.identity?.emoji,avatar:found.avatar??found.identity?.avatar??source?.identity?.avatar,agentRuntime:found.agentRuntime??source?.agentRuntime??source?.runtime};
+        let source;try{const config=(await rpc('config.get')).config;source=config?.agents?.entries?.[agentId]??config?.agents?.list?.find(row=>row.id===agentId);}catch{}
+        const projection={name:found.name??found.identity?.name??source?.name??source?.identity?.name,workspace:found.workspace??source?.workspace,model:(found.model??source?.model)?.primary??found.model??source?.model,emoji:found.emoji??found.identity?.emoji??source?.identity?.emoji,avatar:found.avatar??found.identity?.avatar??source?.identity?.avatar,agentRuntime:found.agentRuntime??source?.agentRuntime??source?.runtime};
         verified=Object.entries(params).filter(([key])=>!['agentId'].includes(key)).every(([key,value])=>key==='model'&&value===null ? Boolean(source)&&source.model==null : isDeepStrictEqual(projection[key],value));
       }
       return {native:sanitizeRuntimeResult(native),verified,status:verified?'applied':'native_command_completed_pending_readback',agentId,agent:found??null};

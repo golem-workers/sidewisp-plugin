@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {assertNativeMaintenanceAllowed} from '../src/remediation/native-intent.js';
 import {readFileSync,writeFileSync,renameSync,realpathSync} from 'node:fs';
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';import path from 'node:path';import {fileURLToPath} from 'node:url';
@@ -20,7 +21,7 @@ else{
  const rpc=name=>JSON.parse(run(['gateway','call',name,'--params','{}','--json']));
  try{
   const authLease=read(path.join(dir,'native-auth-active.json'));if(authLease?.active&&authLease.expiresAtMs>Date.now()&&authLease.endpoint===config.endpoint&&authLease.installationId===credential?.installationId)throw Error('NATIVE_AUTH_IN_PROGRESS');
-  const desired=read(path.join(dir,'native-desired-state.json'));if(desired?.state==='stopped'&&desired.endpoint===config.endpoint&&desired.installationId===credential?.installationId)throw Error('NATIVE_GATEWAY_INTENTIONALLY_STOPPED');
+  assertNativeMaintenanceAllowed({stateDir,endpoint:config.endpoint,installationId:credential?.installationId});
   const attempt=read(path.join(dir,'update-status.json')),journal=read(path.join(dir,'current-update.json'));
   if((attempt&&!['completed','idle','current'].includes(attempt.status))||(journal&&journal.status!=='completed'))throw Error('UPDATE_IN_PROGRESS');
   const result=await repairCollector({credential,baseline,endpoint:config.endpoint,stateId:createHash('sha256').update(realpathSync(stateDir)).digest('hex'),

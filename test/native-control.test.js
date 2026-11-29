@@ -62,7 +62,7 @@ test('native arrays explicitly replace and new empty patches cannot broaden roll
 
 test('native plugin mutations use supported argv and read state instead of parsing plain mutation stdout',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');const calls=[];
- const run=argv=>{calls.push(argv);if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='list')return JSON.stringify({plugins:[{id:'fixture',enabled:true,status:'loaded',version:'1.0.0'}]});return 'Native human-readable command completed';};
+ const run=argv=>{calls.push(argv);if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='registry')return JSON.stringify({current:{installRecords:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0',version:'1.0.0',installPath:dir}},plugins:[{pluginId:'fixture',rootDir:dir}]}});if(argv[1]==='list')return JSON.stringify({plugins:[{id:'fixture',enabled:true,status:'loaded',version:'1.0.0'}]});return 'Native human-readable command completed';};
  const executor=createNativeExecutor({run,callGateway:async()=>({config:{plugins:{installs:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0'}}}}}),stateDir:dir,configPath:file});
  assert.equal((await executor({operation:'plugin_enable',params:{pluginId:'fixture'}})).configurationVerified,true);
  assert.equal((await executor({operation:'plugin_install',params:{pluginId:'fixture',packageSpec:'@vendor/fixture@1.0.0'}})).configurationVerified,true);
@@ -81,4 +81,41 @@ test('native agent instruction files use workspace/hash fences and restore the p
  const current=await execute({operation:'agent_file_get',params:{agentId:'main',name:'AGENTS.md'}});
  const changed=await execute({operation:'agent_file_set',params:{agentId:'main',name:'AGENTS.md',content:'New instructions',expectedWorkspace:current.workspace,expectedHash:current.file.hash}},{operationId:'rtop_file_fixture'});assert.equal(changed.verified,true);assert.equal(content,'New instructions');
  const restored=await execute({operation:'agent_file_rollback',params:{operationId:'rtop_file_fixture'}});assert.equal(restored.verified,true);assert.equal(content,original);
+});
+
+test('canonical per-agent and installed plugin settings preserve neighbours and use guarded rollback',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-specific-config-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');let source={agents:{entries:{worker:{name:'Worker',thinkingDefault:'low'},neighbour:{name:'Keep me'}}},plugins:{entries:{fixture:{enabled:true,config:{mode:'old'}}}}},hash='a'.repeat(64);const backups=new Map();
+ const merge=(target,patch)=>{for(const [key,value] of Object.entries(patch)){if(value===null)delete target[key];else if(value&&typeof value==='object'&&!Array.isArray(value)){target[key]??={};merge(target[key],value);}else target[key]=structuredClone(value);}};
+ const run=argv=>JSON.stringify(argv[0]==='plugins'?{plugins:[{id:'fixture'}]}:{service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});
+ const rpc=async(method,params)=>{if(method==='config.get')return {sourceConfig:structuredClone(source),config:structuredClone(source),hash,configRevisionHash:hash,appliedConfigHash:hash};if(method==='config.patch'){assert.equal(params.baseHash,hash);merge(source,JSON.parse(params.raw));hash=hash==='a'.repeat(64)?'b'.repeat(64):'c'.repeat(64);return {ok:true,hash};}throw Error('unexpected_method');};
+ const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath,sleep:async()=>{},backupStore:{async save(id,value){backups.set(id,structuredClone(value));},async load(id){return backups.get(id);}}});
+ const changed=await execute({operation:'config_patch',params:{baseHash:hash,patch:{agents:{entries:{worker:{thinkingDefault:'high'}}},plugins:{entries:{fixture:{config:{mode:'new'}}}}}}},{operationId:'rtop_specific'});assert.equal(changed.verified,true);assert.equal(source.agents.entries.worker.thinkingDefault,'high');assert.equal(source.agents.entries.neighbour.name,'Keep me');assert.equal(source.plugins.entries.fixture.enabled,true);
+ await execute({operation:'config_rollback',params:{operationId:'rtop_specific'}});assert.equal(source.agents.entries.worker.thinkingDefault,'low');assert.equal(source.plugins.entries.fixture.config.mode,'old');
+ await assert.rejects(execute({operation:'config_patch',params:{baseHash:hash,patch:{agents:{entries:{missing:{model:'x'}}}}}},{operationId:'rtop_missing'}),/owner_action_required/);
+ const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
+ for(const patch of [{agents:{entries:{worker:null}}},{agents:{entries:{worker:{id:'neighbour'}}}},{agents:{entries:{worker:{tools:{exec:{security:'full'}}}}}},{plugins:{entries:{fixture:{enabled:false}}}},{plugins:{entries:{Sidewisp:{config:{enabled:false}}}}}])assert.throws(()=>validateRuntimeOperation('config_patch',{baseHash:hash,patch}));
+});
+
+test('skill installation pins source and version, retains native trust gates and verifies fresh native readback',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-skill-install-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const calls=[];
+ const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});
+ const rpc=async(method,params)=>{calls.push({method,params});if(method==='skills.install'){assert.equal(params.force,false);assert.equal(params.confirmInstall,undefined);return {ok:true,slug:params.slug,version:params.version,targetDir:dir};}if(method==='skills.status'){assert.equal(params.refresh,true);return {skills:[{name:'fixture',baseDir:dir}]};}throw Error('unexpected_method');};
+ const execute=createNativeExecutor({run,callGateway:rpc,stateDir:dir,configPath});const params={agentId:'main',source:'clawhub',slug:'owner/fixture',version:'1.2.3',confirmInstall:true};
+ assert.equal((await execute({operation:'skill_install',params})).verified,true);assert.deepEqual(calls.map(c=>c.method),['skills.install','skills.status']);
+ const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
+ for(const overrides of [{source:'upload'},{version:'latest'},{slug:'https://example.test/skill'},{confirmInstall:false},{force:true}])assert.throws(()=>validateRuntimeOperation('skill_install',{...params,...overrides}));
+});
+
+test('plugin pages stay bounded even when native inventory contains large manifests',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-size-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const plugins=Array.from({length:79},(_,i)=>({id:'plugin'+i,name:'P'+i,version:'1.0.0',status:'loaded',configSchema:{description:'large'.repeat(20000)}}));
+ const run=argv=>JSON.stringify(argv[0]==='plugins'?{plugins}:{service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});const execute=createNativeExecutor({run,stateDir:dir,configPath,callGateway:async()=>{throw Error('unexpected_rpc');}});
+ const first=await execute({operation:'plugins_list',params:{limit:50}});assert.equal(first.plugins.length,50);assert.equal(first.total,79);assert.equal(first.nextOffset,50);assert.ok(JSON.stringify(first).length<64000);
+ const second=await execute({operation:'plugins_list',params:{offset:first.nextOffset}});assert.equal(second.plugins.length,29);assert.equal(second.nextOffset,null);
+});
+
+test('oversized pre-existing instruction files are refused before backup or mutation',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-large-before-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');let writes=0;const content='я'.repeat(9000);
+ const run=()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});
+ const execute=createNativeExecutor({run,stateDir:dir,configPath,backupStore:{save:async()=>{writes++;}},callGateway:async method=>{if(method==='agents.files.get')return {workspace:dir,file:{content,hash:'a'.repeat(64)}};writes++;throw Error('must_not_write');}});
+ await assert.rejects(execute({operation:'agent_file_set',params:{agentId:'main',name:'AGENTS.md',content:'new',expectedWorkspace:dir,expectedHash:'a'.repeat(64)}},{operationId:'rtop_large'}),/owner_action_required/);assert.equal(writes,0);
 });

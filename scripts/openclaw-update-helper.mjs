@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {assertNativeMaintenanceAllowed} from '../src/remediation/native-intent.js';
 import {safeUpdateFailure} from '../src/update/failure.js';
 import {coldActivateOpenClaw,startStoppedOpenClaw} from './cold-activate-openclaw.mjs';
 import {execFileSync,spawn} from 'node:child_process';
@@ -38,7 +39,7 @@ if(!locked) {
  const write=state=>{Object.assign(journal,state,{updatedAt:new Date().toISOString()});durable(journalFile,journal);durable(stateFile,{...state,status:['activating','repairing'].includes(state.status)?'updating':state.status,mode:'single_current',targetVersion:directive.targetVersion,revision:directive.revision??null,attemptId:journal.attemptId,installCount:journal.installCount??0,updatedAt:journal.updatedAt});};
  const authLease=read(path.join(directory,'native-auth-active.json'));if(authLease?.active&&authLease.expiresAtMs>Date.now()&&authLease.endpoint===read(path.join(directory,'manager-baseline.json'))?.endpoint&&authLease.installationId===read(path.join(directory,'installation.json'))?.installationId){durable(stateFile,{status:'deferred',reasonCode:'NATIVE_AUTH_IN_PROGRESS',targetVersion:directive.targetVersion,revision:directive.revision,updatedAt:new Date().toISOString()});process.exit(0);}
  try {
-  const desired=read(path.join(path.dirname(stateFile),'native-desired-state.json'));if(desired?.state==='stopped'&&desired.endpoint===read(path.join(directory,'manager-baseline.json'))?.endpoint&&desired.installationId===read(path.join(directory,'installation.json'))?.installationId)throw Error('NATIVE_GATEWAY_INTENTIONALLY_STOPPED');
+  assertNativeMaintenanceAllowed({stateDir:process.env.OPENCLAW_STATE_DIR,endpoint:read(path.join(directory,'manager-baseline.json'))?.endpoint,installationId:read(path.join(directory,'installation.json'))?.installationId});
   if(journal?.status==='completed'||journal?.status==='failed')process.exit(0);
   if(!journal) {
    let current;try{current=status();}catch{}
