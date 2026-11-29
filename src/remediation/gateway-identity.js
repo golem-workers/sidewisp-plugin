@@ -4,9 +4,8 @@ import { request as httpRequest } from 'node:http';
 // Core HTTP goes directly to this profile's loopback listener: no DNS, proxy,
 // redirects, Origin, auth credentials or WS/device enrollment. The startup boot
 // marker is intentionally disclosed by Gateway only to direct loopback probes.
-export async function readGatewayIdentity(configApi, { timeoutMs = 4000 } = {}) {
+export async function readGatewayIdentity(configApi, { port, timeoutMs = 4000 } = {}) {
   const config = configApi.current();
-  const port = config.gateway?.port ?? 18789;
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535 || config.gateway?.tls?.enabled) throw new Error('runtime_identity_unsupported');
   const deadline = Date.now() + timeoutMs;
   const get = path => new Promise((resolve, reject) => {

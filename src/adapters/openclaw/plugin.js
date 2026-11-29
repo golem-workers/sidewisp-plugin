@@ -68,6 +68,11 @@ export default definePluginEntry({
     const setupToken = readSetupToken(api.pluginConfig);
     const activation = createActivationReadiness(api.runtime.version);
     const stateDir = api.runtime.state.resolveStateDir();
+    // Routing authority only: a lifecycle hook can be replayed on plugin reload.
+    // Restart proof still comes exclusively from the native startup boot ID.
+    let servingGatewayPort = null;
+    api.on('gateway_start', event => { servingGatewayPort = Number.isSafeInteger(event?.port) && event.port > 0 && event.port <= 65535 ? event.port : null; });
+    api.on('gateway_stop', () => { servingGatewayPort = null; });
     if(config.enabled)void adoptInstalledManager({stateDir,endpoint:config.endpoint}).catch(()=>api.logger.warn("Sidewisp manager adoption unavailable; existing manager preserved"));
     const updates = createUpdateScheduler({ stateDir, logger: api.logger, currentVersion: VERSION });
     const auth = createEnrollmentManager({
@@ -384,7 +389,7 @@ export default definePluginEntry({
           if (config.remoteRemediation) {
             remediationRunner = createRemediationRunner({ stateDir, endpoint: config.endpoint,
               credentialProvider: { current: async () => auth.credential() }, configApi: api.runtime.config,
-              readRuntimeIdentity: () => readGatewayIdentity(api.runtime.config),
+              readRuntimeIdentity: () => readGatewayIdentity(api.runtime.config, { port: servingGatewayPort }),
               enabled: () => resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).remoteRemediation,
               bindingIsCurrent: installationId => auth.credential()?.installationId === installationId && resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).endpoint === config.endpoint,
               canExecute: () => !activation.required() && !serviceStopping,

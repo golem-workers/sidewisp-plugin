@@ -97,3 +97,8 @@ results recheck all current host/write/execute grants and the review key binding
 A recovered mutating journal without a valid original boot hash is reported as
 verification_failed, never runtime.reloaded; its local backup is preserved.
 The persisted-config reader is checked before any mutation.
+
+The probe is routed to the actual serving port reported by gateway_start, not
+config.gateway.port (which can differ under a CLI --port override). The hook
+provides routing only, never restart proof. Unknown listener metadata fails
+closed instead of probing another profile/default port.
