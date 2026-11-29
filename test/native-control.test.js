@@ -59,3 +59,16 @@ test('native arrays explicitly replace and new empty patches cannot broaden roll
  assert.throws(()=>validateRuntimeOperation('config_patch',{baseHash:'fixture',patch:{agents:null}}),/native_agent_operation/);
  assert.throws(()=>configArrayReplacePaths({models:{providers:{'ambiguous.key':{models:[]}}}},{}),/owner_action_required/);
 });
+
+test('native plugin mutations use supported argv and read state instead of parsing plain mutation stdout',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');const calls=[];
+ const run=argv=>{calls.push(argv);if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='list')return JSON.stringify({plugins:[{id:'fixture',enabled:true,status:'loaded',version:'1.0.0'}]});return 'Native human-readable command completed';};
+ const executor=createNativeExecutor({run,callGateway:async()=>({config:{plugins:{installs:{fixture:{source:'npm',spec:'@vendor/fixture@1.0.0'}}}}}),stateDir:dir,configPath:file});
+ assert.equal((await executor({operation:'plugin_enable',params:{pluginId:'fixture'}})).configurationVerified,true);
+ assert.equal((await executor({operation:'plugin_install',params:{pluginId:'fixture',packageSpec:'@vendor/fixture@1.0.0'}})).configurationVerified,true);
+ assert.ok(calls.some(argv=>JSON.stringify(argv)===JSON.stringify(['plugins','enable','fixture'])));
+ assert.ok(calls.some(argv=>JSON.stringify(argv)===JSON.stringify(['plugins','install','npm:@vendor/fixture@1.0.0'])));
+ assert.ok(!calls.some(argv=>['enable','install'].includes(argv[1])&&argv.includes('--json')));
+ const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
+ for(const pluginId of ['sidewisp','Sidewisp','SIDEWISP'])assert.throws(()=>validateRuntimeOperation('plugin_uninstall',{pluginId,confirm:true,keepFiles:true}),/binding_protected/);
+});

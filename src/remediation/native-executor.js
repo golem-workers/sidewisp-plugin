@@ -94,7 +94,7 @@ export function createNativeExecutor({run,callGateway,stateDir,configPath,saveDe
     }
     if(spec.transport==='models-status')return {native:sanitizeRuntimeResult(json(await run(['models',...(params.agentId?['--agent',params.agentId]:[]),'status','--json'])))};
     if(spec.transport==='doctor-repair') {
-      if(await readDesiredState()==='stopped')throw Error('gateway_intentionally_stopped');
+      if(await readDesiredState()!=='running')throw Error('gateway_intentionally_stopped');
       // --json is advisory lint and conflicts with general --fix. Keep repair
       // output private; use a separate native JSON lint as fresh evidence.
       await run(['doctor','--fix','--non-interactive']);
@@ -103,14 +103,32 @@ export function createNativeExecutor({run,callGateway,stateDir,configPath,saveDe
       let ready=false;try{await rpc('agents.list');ready=after.service.runtime?.status==='running'&&after.rpc?.ok!==false;}catch{}
       return {status:'native_repair_completed',gatewayRpcReady:ready,verified:false,diagnostics:sanitizeRuntimeResult(diagnostics),rollback:'Native doctor backups/recovery only; no universal undo is promised.'};
     }
+    if(spec.transport==='plugin-inspect')return {native:sanitizeRuntimeResult(json(await run(['plugins','inspect',params.pluginId,'--runtime','--json'])))};
     if(spec.transport==='plugin') {
       const action=operation.slice('plugin_'.length);
-      const argv=action==='install'?['plugins','install',params.packageSpec,'--json']:['plugins',action,params.pluginId,'--json'];
-      // Native capabilities review remains authoritative: never auto-add
-      // --accept-capabilities, --force, or arbitrary installation arguments.
-      const native=json(await run(argv));
-      const inventory=json(await run(['plugins','list','--json']));
-      return {native:sanitizeRuntimeResult(native),inventory:sanitizeRuntimeResult(inventory),status:'native_command_completed',restartMayBeRequired:true};
+      if(action==='uninstall') {
+        const config=await rpc('config.get'),installs=config.config?.plugins?.installs??{};
+        const own=Object.entries(installs).find(([id])=>id.toLowerCase()==='sidewisp')?.[1];
+        const registered=Object.entries(installs).find(([id])=>id.toLowerCase()===params.pluginId.toLowerCase());
+        if(!registered||!path.isAbsolute(registered[1]?.installPath??'')||!path.isAbsolute(own?.installPath??''))throw Error('native_plugin_owner_action_required');
+        const target=realpathSync(registered[1].installPath),protectedRoot=realpathSync(own.installPath);
+        if(target===protectedRoot||protectedRoot.startsWith(target+path.sep)||target.startsWith(protectedRoot+path.sep))throw Error('runtime_management_binding_protected');
+        // --force only acknowledges this exact uninstall prompt. Native auth,
+        // owner, lease/drain and storage policy remain enforced by OpenClaw.
+        await run(['plugins','uninstall',registered[0],'--force',...(params.keepFiles?['--keep-files']:[])]);
+      }else if(action==='reload')await run(['plugins','reload',params.pluginId,'--json']);
+      else await run(action==='install'?['plugins','install','npm:'+params.packageSpec]:['plugins',action,params.pluginId]);
+      const inventory=json(await run(['plugins','list','--json'])),rows=inventory.plugins??inventory.items??[];
+      const found=Array.isArray(rows)?rows.find(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase()):null;
+      let configurationVerified=false;
+      if(action==='uninstall') {
+        const config=await rpc('config.get');
+        const removed=!Object.keys(config.config?.plugins?.installs??{}).some(id=>id.toLowerCase()===params.pluginId.toLowerCase());
+        configurationVerified=removed&&(!found||found.enabled===false||found.status==='disabled');
+      }else if(action==='enable')configurationVerified=Boolean(found&&(found.enabled===true||found.status==='loaded'));
+      else if(action==='disable')configurationVerified=Boolean(found&&(found.enabled===false||found.status==='disabled'));
+      else if(action==='install'){const config=await rpc('config.get');const install=Object.entries(config.config?.plugins?.installs??{}).find(([id])=>id.toLowerCase()===params.pluginId.toLowerCase())?.[1];configurationVerified=Boolean(found&&found.version===params.packageSpec.split('@').at(-1)&&install?.source==='npm'&&[params.packageSpec,'npm:'+params.packageSpec].includes(install.spec));}
+      return {inventory:sanitizeRuntimeResult(inventory),configurationVerified,verified:false,status:configurationVerified?'configuration_applied_runtime_readback_required':'native_command_completed_pending_readback',restartMayBeRequired:true};
     }
     if(spec.transport==='cli') {
       const value=json(await run(spec.argv));

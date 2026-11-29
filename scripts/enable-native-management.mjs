@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Explicit local owner opt-in, never executed by merely connecting monitoring.
 import path from 'node:path';
-import {readFileSync,writeFileSync,renameSync,mkdirSync,lstatSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync,mkdirSync,lstatSync,existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {installUpdateManager} from './install-update-manager.mjs';
@@ -21,6 +21,8 @@ export async function enableNativeManagement({stateDir,endpoint,enabled,environm
  }
  const opt={schema:'sidewisp.native-management.v1',enabled,stateDir,endpoint,installationId:credential.installationId,updatedAtMs:Date.now()};
  const manager=enabled?install({stateDir,endpoint,environment,run,upgrade:true}):null;
+ const desired=path.join(directory,'native-desired-state.json');
+ if(enabled&&!existsSync(desired))writeFileSync(desired,JSON.stringify({state:'running',endpoint,installationId:credential.installationId,updatedAtMs:Date.now()})+'\n',{mode:0o600,flag:'wx'});
  const temporary=file+'.'+process.pid+'.tmp';writeFileSync(temporary,JSON.stringify(opt)+'\n',{mode:0o600,flag:'wx'});renameSync(temporary,file);
  return {enabled,installationId:credential.installationId,manager,permissions:'Native agent/config/session/cron/repair/lifecycle operations using this host owner profile. No arbitrary shell or authority change.'};
 }

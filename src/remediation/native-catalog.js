@@ -30,6 +30,8 @@ export const RUNTIME_OPERATIONS = Object.freeze({
   session_reset: { readOnly: false, ...rpc('sessions.reset', 'operator.admin') },
   session_delete: { readOnly: false, ...rpc('sessions.delete', 'operator.admin') },
   skills_status: { readOnly: true, ...rpc('skills.status') },
+  plugin_inspect: {readOnly:true,transport:'plugin-inspect'},
+  plugin_reload: {readOnly:false,transport:'plugin'},
   plugin_enable: { readOnly: false, transport: 'plugin' },
   plugin_disable: { readOnly: false, transport: 'plugin' },
   plugin_uninstall: { readOnly: false, transport: 'plugin' },
@@ -66,13 +68,16 @@ export function validateRuntimeOperation(operation, params = {}) {
   if (!spec || !Object.hasOwn(RUNTIME_OPERATIONS, operation) || !plain(params) || Buffer.byteLength(JSON.stringify(params)) > 24000) throw new TypeError('invalid_runtime_operation');
   validateRuntimeJson(params);
   if (spec.transport === 'cli' || spec.transport === 'inventory' || spec.transport === 'lifecycle' || spec.transport === 'doctor-repair') keys(params, []);
+  if(spec.transport==='plugin-inspect'){keys(params,['pluginId'],['pluginId']);if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId))throw new TypeError('invalid_runtime_params');}
   if (spec.transport === 'plugin') {
     if(operation==='plugin_install') {
-      keys(params,['packageSpec'],['packageSpec']);
+      keys(params,['packageSpec','pluginId'],['packageSpec','pluginId']);
+      if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||params.pluginId.toLowerCase()==='sidewisp'||params.packageSpec?.toLowerCase().startsWith('@sidewisp/plugin@'))throw new TypeError('runtime_management_binding_protected');
       if(typeof params.packageSpec!=='string'||!/^(@[a-z0-9_-]+\/)?[a-z0-9_-]+@[0-9]+\.[0-9]+\.[0-9]+$/.test(params.packageSpec))throw new TypeError('runtime_pinned_registry_package_required');
     }else{
-      keys(params,['pluginId'],['pluginId']);
-      if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||params.pluginId==='sidewisp')throw new TypeError('runtime_management_binding_protected');
+      if(operation==='plugin_uninstall'){keys(params,['pluginId','confirm','keepFiles'],['pluginId','confirm','keepFiles']);if(params.confirm!==true||typeof params.keepFiles!=='boolean')throw new TypeError('runtime_plugin_confirmation_required');}
+      else keys(params,['pluginId'],['pluginId']);
+      if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||params.pluginId.toLowerCase()==='sidewisp')throw new TypeError('runtime_management_binding_protected');
     }
   }
   if(operation==='provider_auth_options')keys(params,['agentId']);
