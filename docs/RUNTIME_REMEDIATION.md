@@ -90,3 +90,10 @@ an isolated namespace/container, never the operator's working gateway.
 
 SDK references: [config utilities](https://docs.openclaw.ai/plugins/sdk-runtime/config-and-utilities),
 [public types](https://github.com/openclaw/openclaw/blob/main/src/plugins/runtime/types-core.ts).
+
+Batch runtime execution admits one plan per installation in one database
+transaction. If any target is busy, no new host action is queued. Cached batch
+results recheck all current host/write/execute grants and the review key binding.
+A recovered mutating journal without a valid original boot hash is reported as
+verification_failed, never runtime.reloaded; its local backup is preserved.
+The persisted-config reader is checked before any mutation.

@@ -106,7 +106,11 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
     if (['actionId','remediationId','claimId'].some(key => !/^[A-Za-z0-9_-]{1,128}$/.test(entry.job[key] ?? '')) || !['execute','retry','rollback'].includes(entry.job.action)) throw new Error('invalid_remediation_journal');
     const identity = { actionId: entry.job.actionId, remediationId: entry.job.remediationId, claimId: entry.job.claimId };
     const finish = async (state, errorCode, verification = proof()) => { entry.result = { state, errorCode, verification }; await save(pendingFile, entry); };
-    if (entry.phase === 'mutating') { validateFields(entry.expectedSource, entry.job.plan.changes); validateFields(entry.expectedActive, entry.job.plan.changes); }
+    if (entry.phase === 'mutating') {
+      validateFields(entry.expectedSource, entry.job.plan.changes); validateFields(entry.expectedActive, entry.job.plan.changes);
+      if (typeof entry.runtimeIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(entry.runtimeIdentity)
+        || typeof entry.generation !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.generation)) await finish('verification_failed', 'verification_failed');
+    }
     if (!bindingIsCurrent(credential.installationId)) return;
     if (!entry.result && entry.phase === 'received') {
       if (!enabled()) await finish('failed', 'host_disabled');
@@ -123,8 +127,10 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
         }
         if (!entry.result) {
           try {
+            const readableSource = await readSource();
+            if (!readableSource || typeof readableSource !== 'object' || Array.isArray(readableSource)) throw new Error('runtime_unsupported');
             entry.runtimeIdentity = await readRuntimeIdentity();
-            if (typeof entry.runtimeIdentity !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.runtimeIdentity)) throw new Error('runtime_identity_unavailable');
+            if (typeof entry.runtimeIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(entry.runtimeIdentity)) throw new Error('runtime_identity_unavailable');
             await save(pendingFile, entry);
           } catch { await finish('failed', 'runtime_unsupported'); }
           if (!entry.result) {
@@ -171,7 +177,7 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
         try {
           const source = await readSource();
           const identity = await readRuntimeIdentity();
-          if (identity !== entry.runtimeIdentity && matches(source, entry.expectedSource) && matches(configApi.current(), entry.expectedActive)) {
+          if (typeof identity === 'string' && /^[a-f0-9]{64}$/.test(identity) && identity !== entry.runtimeIdentity && matches(source, entry.expectedSource) && matches(configApi.current(), entry.expectedActive)) {
             const rollback = entry.job.action === 'rollback';
             await finish(rollback ? 'rolled_back' : 'rollback_available', null, proof(['config.persisted','config.active','runtime.reloaded', ...(rollback ? ['backup.restored'] : [])], rollback));
           } else if (now() > entry.job.expiresAtMs) await finish('verification_failed', 'verification_failed');
