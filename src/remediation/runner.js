@@ -36,7 +36,7 @@ export async function acquireRuntimeLock(file) {
 
 // Explicit host opt-in, fixed numeric paths, no model invocation or shell.
 // The journal survives gateway restart; only a new service generation can verify.
-export function createRemediationRunner({ stateDir, endpoint, credentialProvider, configApi, readSource, enabled = () => false,
+export function createRemediationRunner({ stateDir, endpoint, credentialProvider, configApi, readSource, readRuntimeIdentity, enabled = () => false,
   canExecute = () => true, lockImpl = acquireRuntimeLock, bindingIsCurrent = () => true, fetchImpl = fetch, now = Date.now, intervalMs = 5000, generation = randomUUID() }) {
   const origin = new URL(endpoint).origin;
   const directory = path.join(stateDir, 'sidewisp', 'remediation');
@@ -111,7 +111,7 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
     if (!entry.result && entry.phase === 'received') {
       if (!enabled()) await finish('failed', 'host_disabled');
       else if (now() > entry.job.expiresAtMs) await finish('failed', 'execution_timeout');
-      else if (typeof configApi?.mutateConfigFile !== 'function' || typeof configApi?.current !== 'function' || typeof readSource !== 'function') await finish('failed', 'runtime_unsupported');
+      else if (typeof configApi?.mutateConfigFile !== 'function' || typeof configApi?.current !== 'function' || typeof readSource !== 'function' || typeof readRuntimeIdentity !== 'function') await finish('failed', 'runtime_unsupported');
       else {
         entry.phase = 'confirmed'; await save(pendingFile, entry);
         try {
@@ -122,6 +122,12 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
           else await finish('failed', 'execution_interrupted');
         }
         if (!entry.result) {
+          try {
+            entry.runtimeIdentity = await readRuntimeIdentity();
+            if (typeof entry.runtimeIdentity !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.runtimeIdentity)) throw new Error('runtime_identity_unavailable');
+            await save(pendingFile, entry);
+          } catch { await finish('failed', 'runtime_unsupported'); }
+          if (!entry.result) {
           const backupFile = path.join(directory, `${entry.job.remediationId}.json`);
           const after = entry.job.plan.changes.map(change => ({ ...change, present: true }));
           let backup = await load(backupFile);
@@ -158,12 +164,14 @@ export function createRemediationRunner({ stateDir, endpoint, credentialProvider
           }
         }
       }
+    }
     } else if (!entry.result && entry.phase === 'confirmed') await finish('failed', 'execution_interrupted');
     if (!entry.result && entry.phase === 'mutating') {
       if (entry.generation !== generation) {
         try {
           const source = await readSource();
-          if (matches(source, entry.expectedSource) && matches(configApi.current(), entry.expectedActive)) {
+          const identity = await readRuntimeIdentity();
+          if (identity !== entry.runtimeIdentity && matches(source, entry.expectedSource) && matches(configApi.current(), entry.expectedActive)) {
             const rollback = entry.job.action === 'rollback';
             await finish(rollback ? 'rolled_back' : 'rollback_available', null, proof(['config.persisted','config.active','runtime.reloaded', ...(rollback ? ['backup.restored'] : [])], rollback));
           } else if (now() > entry.job.expiresAtMs) await finish('verification_failed', 'verification_failed');

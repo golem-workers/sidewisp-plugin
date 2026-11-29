@@ -9,7 +9,7 @@ import { validateRuntimePlan } from '../src/remediation/runtime-plan.js';
 async function fixture(t,{absent=false}={}) {
   const directory=await mkdtemp(path.join(tmpdir(),'sidewisp-runtime-fix-'));t.after(()=>rm(directory,{recursive:true,force:true}));
   const file=path.join(directory,'runtime.json');await writeFile(file,JSON.stringify({agents:{defaults:absent?{}:{maxConcurrent:1}},privateToken:'NEVER_EXPORT_THIS_VALUE'}),{mode:0o600});
-  const load=async()=>JSON.parse(await readFile(file,'utf8'));let active=await load(),enabled=true,generation=0,writes=0,polls=0,loseAck=false,clock=Date.now();
+  const load=async()=>JSON.parse(await readFile(file,'utf8'));let active=await load(),enabled=true,generation=0,writes=0,polls=0,loseAck=false,clock=Date.now(),gatewayBoot=0;
   active.agents.defaults.maxConcurrent??=4;
   const jobs=[],results=[],confirmed=new Set();const plan={kind:'runtime_config_patch_v1',changes:[{path:'agents.defaults.maxConcurrent',value:3}]};
   const credential={status:'active',installationId:'inst_fixture',secret:'fixture_secret'};
@@ -21,8 +21,8 @@ async function fixture(t,{absent=false}={}) {
     if(input.operation==='confirm'){if(confirmed.has(job.actionId))return Response.json({},{status:409});confirmed.add(job.actionId);return Response.json({actionId:job.actionId,confirmed:true});}
     results.push(input);if(loseAck){loseAck=false;return Response.json({},{status:503});}jobs.shift();return Response.json({actionId:input.actionId,state:input.state});
   };
-  const make=()=>createRemediationRunner({lockImpl:process.platform === 'linux' ? undefined : async()=>async()=>{},stateDir:directory,endpoint:'https://example.test',credentialProvider:{current:async()=>credential},configApi:api,readSource:load,enabled:()=>enabled,fetchImpl,now:()=>clock,generation:'generation_'+generation++});let runner=make();
-  return{directory,load,plan,jobs,results,get writes(){return writes;},get polls(){return polls;},get runner(){return runner;},advance(){clock+=600001;},setEnabled(v){enabled=v;},loseAck(){loseAck=true;},async edit(value){const source=await load();source.agents.defaults.maxConcurrent=value;await writeFile(file,JSON.stringify(source));active=await load();},queue(action='execute',extra={}){jobs.push({actionId:'rma_'+(results.length+jobs.length+1),remediationId:'rem_fixture',claimId:'claim_'+(results.length+jobs.length+1),action,plan,permissions:['runtime.config.write','runtime.health.read','runtime.service.restart'],confirmed:false,expiresAtMs:clock+600000,...extra});},async restart(){active=await load();active.agents.defaults.maxConcurrent??=4;runner=make();}};
+  const make=()=>createRemediationRunner({lockImpl:process.platform === 'linux' ? undefined : async()=>async()=>{},stateDir:directory,endpoint:'https://example.test',credentialProvider:{current:async()=>credential},configApi:api,readSource:load,readRuntimeIdentity:async()=>'fixture_gateway_'+gatewayBoot,enabled:()=>enabled,fetchImpl,now:()=>clock,generation:'generation_'+generation++});let runner=make();
+  return{directory,load,plan,jobs,results,get writes(){return writes;},get polls(){return polls;},get runner(){return runner;},advance(){clock+=600001;},setEnabled(v){enabled=v;},loseAck(){loseAck=true;},async edit(value){const source=await load();source.agents.defaults.maxConcurrent=value;await writeFile(file,JSON.stringify(source));active=await load();},queue(action='execute',extra={}){jobs.push({actionId:'rma_'+(results.length+jobs.length+1),remediationId:'rem_fixture',claimId:'claim_'+(results.length+jobs.length+1),action,plan,permissions:['runtime.config.write','runtime.health.read','runtime.service.restart'],confirmed:false,expiresAtMs:clock+600000,...extra});},async reloadPlugin(){active=await load();active.agents.defaults.maxConcurrent??=4;runner=make();},async restart(){gatewayBoot++;active=await load();active.agents.defaults.maxConcurrent??=4;runner=make();}};
 }
 test('file mutation waits for active generation, rollback restores source, secrets stay local',async t=>{
  const f=await fixture(t);f.queue();await f.runner.runOnce();assert.equal((await f.load()).agents.defaults.maxConcurrent,3);assert.equal(f.results.length,0);await f.runner.runOnce();assert.equal(f.writes,1);assert.equal(f.results.length,0);
@@ -40,4 +40,9 @@ test('uncertain committed mutation preserves backup, retry conflicts, explicit r
  f.advance();await f.runner.runOnce();assert.equal(f.results.at(-1).state,'verification_failed');
  await f.edit(7);f.queue('retry');await f.runner.runOnce();assert.equal(f.results.at(-1).errorCode,'configuration_conflict');assert.equal((await f.load()).agents.defaults.maxConcurrent,7);
  await f.edit(3);f.queue('rollback');await f.runner.runOnce();assert.equal((await f.load()).agents.defaults.maxConcurrent,1);await f.restart();await f.runner.runOnce();assert.equal(f.results.at(-1).state,'rolled_back');
+});
+
+test('a new runner or hot plugin reload without actual Gateway boot change is not success',async t=>{
+ const f=await fixture(t);f.queue();await f.runner.runOnce();await f.reloadPlugin();await f.runner.runOnce();assert.equal(f.results.length,0);
+ await f.restart();await f.runner.runOnce();assert.equal(f.results.at(-1).state,'rollback_available');
 });

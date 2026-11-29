@@ -5,7 +5,8 @@ explicitly enable `plugins.entries.sidewisp.config.remoteRemediation: true` in t
 owner's configuration and restart/reload the plugin. This permits only the closed
 `runtime_config_patch_v1` plan. It requires the public transactional config API
 `runtime.config.current/mutateConfigFile`, `afterWrite: {mode: 'restart', reason}`,
-and SDK `readConfigFileSnapshotForWrite`. Unsupported hosts must not be called
+SDK `readConfigFileSnapshotForWrite`, and public `GatewayClient` from
+`openclaw/plugin-sdk/gateway-runtime` with `HelloOk.server.bootId`. Unsupported hosts must not be called
 verified. Native `flock` at `/usr/bin/flock` supplies process-safe locking; no new
 listener, shell interpreter, model invocation or dependency is added.
 
@@ -51,7 +52,14 @@ quarantined. Kernel locking is released by process exit, without PID-based stale
 lock deletion. The actual mutation uses the public config transaction and asks
 Gateway for its normal restart; no service name/PID is supplied by the cloud.
 
-Success requires a new service generation plus source and active config readback.
+Success requires both a new service generation and a changed genuine Gateway
+kernel bootId plus source and active config readback. A new runner UUID or
+plugin hot reload alone is not a restart. The bootId is obtained with an
+existing authenticated loopback-only read-only Gateway Hello, no RPC or new
+device identity. Only a hash is journaled; local Gateway credentials are never
+sent to Sidewisp or stored in these files. An absent bootId, denied local auth,
+unresolved auth SecretRef or TLS profile is unsupported by this verifier: do
+not weaken Gateway security to work around that limitation.
 This also ensures Sidewisp intervals are recreated, not merely written to disk.
 A missing restart or readback mismatch remains uncertain and can end in
 verification_failed. A rollback may still be attempted from that state: it needs

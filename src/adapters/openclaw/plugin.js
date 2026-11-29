@@ -8,6 +8,7 @@ import { createLocalWorkSnapshotRequest } from "./local-work-snapshot.js";
 import { createOpenClawWorkReconciliation } from "./work-reconciliation.js";
 import { retryableCollectorStartupFailure, collectorStartupRetryDelay } from '../../core/startup-recovery.js';
 import { createHeartbeatSupervisor, permanentHeartbeatFailure } from '../../core/heartbeat-supervisor.js';
+import { readGatewayIdentity } from "../../remediation/gateway-identity.js";
 import { createRemediationRunner } from "../../remediation/runner.js";
 import { createScheduleRunner } from "../../schedules/runner.js";
 import { createActivationReadiness } from './activation-readiness.js';
@@ -383,6 +384,7 @@ export default definePluginEntry({
           if (config.remoteRemediation) {
             remediationRunner = createRemediationRunner({ stateDir, endpoint: config.endpoint,
               credentialProvider: { current: async () => auth.credential() }, configApi: api.runtime.config,
+              readRuntimeIdentity: () => readGatewayIdentity(api.runtime.config),
               enabled: () => resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).remoteRemediation,
               bindingIsCurrent: installationId => auth.credential()?.installationId === installationId && resolveConfig(api.runtime.config.current()?.plugins?.entries?.sidewisp?.config).endpoint === config.endpoint,
               canExecute: () => !activation.required() && !serviceStopping,
