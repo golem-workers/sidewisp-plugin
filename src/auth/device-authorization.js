@@ -5,9 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { createFileCredentialStore } from './credentials.js';
 import { recordAuthorizationCompletion } from './connection-notice.js';
 import { inspectCredential } from './credential-status.js';
+import { installPersistentMcp } from './persistent-mcp.js';
 
 // CLI output contains only public request details. Device proof and credentials stay on disk.
-export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl = globalThis.fetch }) {
+export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl = globalThis.fetch, persistMcp=installPersistentMcp }) {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('invalid_device_endpoint');
   if (!path.isAbsolute(stateDir)) throw new Error('absolute_state_directory_required');
@@ -23,6 +24,13 @@ export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl 
     return null;
   };
   const credentials = createFileCredentialStore({ stateDir });
+  const acceptMcp=async(result,proof)=>{
+    if(!result.mcpCredential)return false;
+    try{await persistMcp({endpoint:url.origin,stateDir,issued:result.mcpCredential});}
+    catch(error){await request('/v1/device-authorizations/preparation',{...proof,runtime:'openclaw',stage:'blocked',reasonCode:'persistent_mcp_setup_failed'}).catch(()=>{});throw error;}
+    await request('/v1/device-authorizations/preparation',{...proof,runtime:'openclaw',stage:'verifying'}).catch(()=>{});
+    return true;
+  };
   const request = async (route, input) => {
     const response = await fetchImpl(new URL(route, url), { method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15_000) });
@@ -67,17 +75,20 @@ export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl 
       if (!existing || existing.status !== 'active') throw Error('existing_plugin_required');
       const prepared = (await readPrepared(id))?.row;
       if (!prepared || prepared.runtime !== runtime || !/^sw_device_[A-Za-z0-9_-]{43}$/.test(prepared.deviceSecret ?? '')) throw Error('current_preparation_proof_required');
+      let mcpAcknowledge=false,mcpClient=false;
       while (now() < expiresAtMs) {
         const current = await credentials.read();
         if (current?.installationId !== existing.installationId || current.secret !== existing.secret || current.status !== 'active') throw Error('existing_binding_changed');
         // Body schema binds this signature to reuse, not another signed operation.
-        const body = Buffer.from(JSON.stringify({schema:'sidewisp.authorization-reuse.v1',id,runtime,deviceSecret:prepared.deviceSecret}));
+        const body = Buffer.from(JSON.stringify({schema:'sidewisp.authorization-reuse.v1',id,runtime,deviceSecret:prepared.deviceSecret,...(mcpClient?{mcpClient:'codex-persistent-v1'}:{}),...(mcpAcknowledge?{mcpAcknowledge:true}:{})}));
         const timestamp = Math.floor(now()/1000).toString(), nonce = randomBytes(16).toString('base64url');
         const signature = signBatch({secret:existing.secret,timestamp,nonce,body});
         const response = await fetchImpl(new URL('/v1/device-authorizations/reuse',url),{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(15000),
           headers:{'content-type':'application/json',authorization:`Sidewisp ${existing.installationId}:${signature}`,'x-sidewisp-algorithm':'hmac-sha256-v1','x-sidewisp-timestamp':timestamp,'x-sidewisp-nonce':nonce}});
         const result = await response.json().catch(()=>null);
+        if(!response.ok&&response.status===409&&result?.error==='persistent_mcp_client_required'&&!mcpClient){mcpClient=true;continue;}
         if (!response.ok) throw Object.assign(Error('existing_authorization_reuse_failed'),{status:response.status,reason:result?.error});
+        if(await acceptMcp(result,{id,deviceSecret:prepared.deviceSecret})){mcpAcknowledge=true;continue;}
         if (result?.id !== id || result.installationId !== existing.installationId || result.reusedExistingInstallation !== true
           || result.expiresAtMs !== expiresAtMs || !['approved','completed'].includes(result.status)) throw Error('invalid_device_response');
         if (result.status === 'completed') {
@@ -144,7 +155,13 @@ export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl 
           : { id, runtime, endpoint: url.origin, deviceSecret: `sw_device_${randomBytes(32).toString('base64url')}` };
         await fs.writeFile(file, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
       }
-      const result = await request('/v1/device-authorizations/begin', { id, runtime, deviceSecret: state.deviceSecret });
+      const beginInput={id,runtime,deviceSecret:state.deviceSecret};
+      let result;
+      try{result=await request('/v1/device-authorizations/begin',beginInput);}
+      catch(error){
+        if(error.status!==409||error.reason!=='persistent_mcp_client_required')throw error;
+        result=await request('/v1/device-authorizations/begin',{...beginInput,mcpClient:'codex-persistent-v1'});
+      }
       const prepared=await readPrepared(id);if(prepared)await fs.rm(prepared.file,{force:true});
       if (result.id !== id || !/^[A-F0-9]{10}$/.test(result.userCode ?? '')) throw new Error('invalid_device_response');
       return { status: 'pending', autoConnect: result.autoConnect === true, id, userCode: result.userCode, expiresAtMs: result.expiresAtMs,
@@ -160,7 +177,8 @@ export function createDeviceAuthorizationClient({ endpoint, stateDir, fetchImpl 
         if (existing && existing.installationId !== credential?.installationId
           && await inspectCredential({ endpoint: url, credential: existing, fetchImpl }) === 'active') throw new Error('installation_already_connected');
         await credentials.write({ installationId: credential?.installationId, secret: credential?.installationSecret, status: 'active' });
-        const acknowledged = await request('/v1/device-authorizations/poll', { ...input, acknowledge: true });
+        const mcpAcknowledge=await acceptMcp(result,input);
+        const acknowledged = await request('/v1/device-authorizations/poll', { ...input, acknowledge: true,...(mcpAcknowledge?{mcpAcknowledge:true}:{}) });
         // Deletion can win after credential retrieval and before ACK. Never
         // advertise that revoked binding as a completed local authorization.
         if (acknowledged.status === 'denied') {

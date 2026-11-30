@@ -1,3 +1,10 @@
+## 0.2.100 — persistent Codex MCP from app pairing
+
+- Explicit MCP consent in the existing app invitation delivers the selected workspace access privately to the bound agent, including signed reuse of an existing installation. Monitoring-only invitations remain unchanged.
+- Linux root hosts store the token with native host-bound systemd-creds encryption and configure the normal Codex Streamable HTTP client through http_headers_helper. Fresh processes and host restarts no longer require copying the token again; expiry and revocation still apply.
+- Verify the workspace before acknowledging MCP. Failed setup preserves the proof for retry and reports a real preparation blocker; no temporary proxy, plaintext fallback or public listener.
+- Bundle the pinned official MCP client and its dependencies in the published archive and independent manager. Unsupported Codex/credential stores fail without claiming success.
+
 ## 0.2.99
 
 Validate the persisted native lifecycle intent before updating the independent manager. A stale installation binding or corrupt intent now refuses owner enable without installer side effects; a matching stopped intent remains unchanged. Existing owner authorization remains required.

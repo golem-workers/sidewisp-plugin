@@ -1,6 +1,6 @@
 {
   "name": "@sidewisp/plugin",
-  "version": "0.2.99",
+  "version": "0.2.100",
   "description": "Sidewisp runtime health and native cron monitoring",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -91,6 +91,17 @@
   "peerDependencies": {
     "openclaw": ">=2026.9.1"
   },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  },
+  "bundleDependencies": [
+    "@modelcontextprotocol/client"
+  ],
   "openclaw": {
     "extensions": [
       "./index.js"

@@ -31,7 +31,16 @@ export function installUpdateManager({stateDir,endpoint,run=execFileSync,environ
  if(!existsSync(release)){
   const releases=path.dirname(release);mkdirSync(releases,{recursive:true,mode:0o700});
   const staged=mkdtempSync(path.join(releases,'.staging-'));
-  try {for(const entry of ['src','scripts','package.json'])cpSync(path.join(root,entry),path.join(staged,entry),{recursive:true});renameSync(staged,release);}
+  try {
+   for(const entry of ['src','scripts','package.json'])cpSync(path.join(root,entry),path.join(staged,entry),{recursive:true});
+   const pkg=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8'));
+   if(pkg.bundleDependencies?.includes('@modelcontextprotocol/client')) {
+    const bundled=JSON.parse(readFileSync(path.join(root,'src/auth/mcp-bundled-dependencies.json'),'utf8'));
+    if(!Array.isArray(bundled)||!bundled.length||bundled.some(name=>typeof name!=='string'||!/^(@[a-z0-9-]+\/)?[a-z0-9-]+$/.test(name)||name==='openclaw'))throw Error('INVALID_MCP_BUNDLE');
+    for(const name of bundled)cpSync(path.join(root,'node_modules',name),path.join(staged,'node_modules',name),{recursive:true});
+   }
+   renameSync(staged,release);
+  }
   finally {rmSync(staged,{recursive:true,force:true});}
  }
  if(JSON.parse(readFileSync(path.join(release,'package.json'),'utf8')).version!==version

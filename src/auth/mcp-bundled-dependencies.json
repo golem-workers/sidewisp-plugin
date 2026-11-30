@@ -1,0 +1,10 @@
+[
+  "@modelcontextprotocol/client",
+  "@modelcontextprotocol/core",
+  "cross-spawn",
+  "eventsource",
+  "eventsource-parser",
+  "jose",
+  "pkce-challenge",
+  "zod"
+]

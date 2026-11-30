@@ -11,7 +11,7 @@ export function createConnectTool({ endpoint, stateDir, ready, fetchImpl, replyR
   return {
     name: 'sidewisp_connect',
     label: 'Connect Sidewisp',
-    description: 'Request Sidewisp monitoring access using a public invitation ID. New app-consented invitations connect automatically; legacy invitations may still need in-app confirmation. Credentials stay local; the running collector completes automatically. Does not install plugins or change host configuration. Never report connected until the server receives telemetry.',
+    description: 'Request Sidewisp access using the invitation ID. App-consented monitoring connects automatically. Only explicit additional in-app MCP consent authorizes native encrypted credential storage and persistent Codex HTTP MCP configuration; collection must verify that client before MCP ACK. Credentials stay local; never expose them in chat. Legacy invitations may need in-app confirmation. This tool does not install or upgrade the collector plugin. Never report connected before accepted telemetry and any requested MCP setup.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
