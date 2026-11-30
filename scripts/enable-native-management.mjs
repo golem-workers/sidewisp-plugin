@@ -24,8 +24,10 @@ export async function enableNativeManagement({stateDir,endpoint,enabled,environm
   if(verifyNativeAccess)await verifyNativeAccess();else{const client=await connectBoundNativeGateway({run:probe,stateDir,configPath:environment.OPENCLAW_CONFIG_PATH,endpoint,credentialProvider:{current:()=>store.read()},requireReady:true,scopes:['operator.read','operator.admin'],requiredMethods:['agents.list','config.get']});await client.stopAndWait();}
  }
  const opt={schema:'sidewisp.native-management.v1',enabled,stateDir,endpoint,installationId:credential.installationId,updatedAtMs:Date.now()};
+ // Refuse a stale binding before an installer can update the running manager.
+ const intent=enabled?readNativeIntent({stateDir,endpoint,installationId:credential.installationId,allowMissing:true}):null;
  const manager=enabled?install({stateDir,endpoint,environment,run,upgrade:true}):null;
- if(enabled&&!readNativeIntent({stateDir,endpoint,installationId:credential.installationId,allowMissing:true}))writeNativeIntent({stateDir,endpoint,installationId:credential.installationId,state:'running'});
+ if(enabled&&!intent)writeNativeIntent({stateDir,endpoint,installationId:credential.installationId,state:'running'});
  const temporary=file+'.'+process.pid+'.tmp';writeFileSync(temporary,JSON.stringify(opt)+'\n',{mode:0o600,flag:'wx'});renameSync(temporary,file);
  return {enabled,installationId:credential.installationId,manager,permissions:'Native agent/config/session/cron/repair/lifecycle operations using this host owner profile. No arbitrary shell or authority change.'};
 }

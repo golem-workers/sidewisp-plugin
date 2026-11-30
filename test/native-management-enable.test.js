@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createFileCredentialStore} from '../src/auth/credentials.js';
 import {enableNativeManagement} from '../scripts/enable-native-management.mjs';
+import {writeNativeIntent} from '../src/remediation/native-intent.js';
 test('owner opt-in awaits asynchronous probes and native grant before installing or enabling',async t=>{
  const stateDir=await mkdtemp(path.join(tmpdir(),'native-enable-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));const configPath=path.join(stateDir,'openclaw.json');await writeFile(configPath,'{}');
  await createFileCredentialStore({stateDir}).write({status:'active',installationId:'sw_ins_fixture_123',secret:'sw_secret_'+'x'.repeat(32)});
@@ -48,4 +49,27 @@ test('owner tool reports a sanitized preflight timeout distinctly',async()=>{
  registerNativeManagementTool({registerTool(value){factory=value;}},{stateDir:'/fixture',endpoint:'https://example.test',enable:async()=>{throw Error('native_management_preflight_timeout');}});
  const result=await factory({senderIsOwner:true}).execute('fixture',{enabled:true});
  assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error,'native_management_preflight_timeout');
+});
+
+test('stale or corrupt lifecycle intent refuses enable before manager installation',async t=>{
+ const stateDir=await mkdtemp(path.join(tmpdir(),'native-enable-intent-'));t.after(()=>rm(stateDir,{recursive:true,force:true}));
+ const configPath=path.join(stateDir,'openclaw.json'),endpoint='https://example.test';await writeFile(configPath,'{}');
+ const installationId='sw_ins_fixture_current';
+ await createFileCredentialStore({stateDir}).write({status:'active',installationId,secret:'sw_secret_'+'x'.repeat(32)});
+ let installs=0;
+ const options={stateDir,endpoint,environment:{OPENCLAW_STATE_DIR:stateDir,OPENCLAW_CONFIG_PATH:configPath},probeRun:async()=>JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:stateDir}}},config:{daemon:{path:configPath}}}),verifyNativeAccess:async()=>{},install:()=>{installs++;return {status:'enabled'};}};
+ await enableNativeManagement({...options,enabled:false});
+ const managementFile=path.join(stateDir,'sidewisp/native-management.json'),intentFile=path.join(stateDir,'sidewisp/native-desired-state.json');
+ const disabled=await readFile(managementFile,'utf8');
+ writeNativeIntent({stateDir,endpoint,installationId:'sw_ins_fixture_previous',state:'stopped'});
+ const stale=await readFile(intentFile,'utf8');
+ for(const content of [stale,'{invalid']){
+  await writeFile(intentFile,content);
+  await assert.rejects(enableNativeManagement({...options,enabled:true}),/native_intent_unavailable/);
+  assert.equal(installs,0);assert.equal(await readFile(managementFile,'utf8'),disabled);assert.equal(await readFile(intentFile,'utf8'),content);
+ }
+ writeNativeIntent({stateDir,endpoint,installationId,state:'stopped'});
+ const stopped=await readFile(intentFile,'utf8');
+ await enableNativeManagement({...options,enabled:true});
+ assert.equal(installs,1);assert.equal(await readFile(intentFile,'utf8'),stopped);
 });
