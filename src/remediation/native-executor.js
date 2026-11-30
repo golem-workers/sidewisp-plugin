@@ -109,11 +109,13 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
       if(service.runtime?.status==='stopped'){await saveDesiredState('stopped');return {status:'stopped',verified:true,managerIndependent:true};}
       if(service.runtime?.status!=='running')throw Error('gateway_not_running');
       const serving=await rpc('sidewisp.status');boundPort=serving.serving?.port??boundPort;
-      // Reuse native suspension/idle fencing, never --force or work exclusion.
+      // Require native suspension/idle fencing before acknowledging non-TTY stop.
       const fence=json(await run(['gateway','suspend','--request-id','sidewisp-native-stop','--json']));
       if(fence.status!=='ready'||typeof fence.suspensionId!=='string')throw Error('host_activation_busy');
       await saveDesiredState('stopped');
-      try {await run(['gateway','stop','--json']);}
+      // Native --force acknowledges this explicit noninteractive stop only.
+      // Native service preflight and the ready suspension above still apply.
+      try {await run(['gateway','stop','--force','--json']);}
       catch(error){try{await run(['gateway','resume',fence.suspensionId,'--json']);}catch{}throw error;}
       const after=await status();assertNativeProfile(after,{stateDir,configPath});
       if(after.service.runtime?.status!=='stopped')throw Error('gateway_stop_unverified');

@@ -23,7 +23,7 @@ export async function connectBoundNativeGateway({run,stateDir,configPath,endpoin
  const lost=()=>{if(lifetime.signal.aborted)return;lifetime.abort(Error('native_auth_session_interrupted'));onClose?.();client?.stop();};
  const ready=new Promise((resolve,reject)=>{
   timer=setTimeout(()=>reject(Error('execution_timeout')),60000);
-  client=new GatewayClient({url:'ws://127.0.0.1:'+status.gateway.port,clientName:'cli',clientDisplayName:'Sidewisp native management',clientVersion:'0.2.96',requestTimeoutMs:REQUEST_TIMEOUT_MS,mode:'cli',role:'operator',scopes,sharedStateMode:'read-only',
+  client=new GatewayClient({url:'ws://127.0.0.1:'+status.gateway.port,clientName:'cli',clientDisplayName:'Sidewisp native management',clientVersion:'0.2.97',requestTimeoutMs:REQUEST_TIMEOUT_MS,mode:'cli',role:'operator',scopes,sharedStateMode:'read-only',
    onHelloOk(hello){if(readyDone)return;readyDone=true;const auth=hello.auth;if(auth?.method!=='device-token'||auth.role!=='operator'||!scopes.every(scope=>auth.scopes?.includes(scope)||auth.scopes?.includes('operator.admin'))){lost();reject(Error('native_authorization_required'));return;}const methods=hello.features?.methods;if(!Array.isArray(methods)||!requiredMethods.every(method=>methods.includes(method)))reject(Error('native_auth_methods_unavailable'));else resolve();},
    onConnectError(){if(!readyDone)reject(Error('native_authorization_required'));lost();},onClose:lost,
   });

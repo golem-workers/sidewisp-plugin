@@ -33,7 +33,7 @@ test('native config read excludes authority and credentials; patch requires nati
 
 test('explicit native stop survives outside Gateway; doctor cannot override stop and explicit start clears it',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'native-stop-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');let state='running',intent='running',pid=100,doctorCalls=0;
- const run=argv=>{if(argv[0]==='gateway'&&argv[1]==='status')return JSON.stringify({service:{loaded:true,runtime:{status:state,pid},command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='suspend')return JSON.stringify({status:'ready',suspensionId:'fence_fixture'});if(argv[1]==='stop'){assert.equal(intent,'stopped');state='stopped';pid=0;return '{}';}if(argv[1]==='start'){assert.equal(intent,'running');state='running';pid=101;return '{}';}if(argv[0]==='doctor'){doctorCalls++;return argv.includes('--json')?'{}':'';}throw Error('unexpected_command');};
+ const run=argv=>{if(argv[0]==='gateway'&&argv[1]==='status')return JSON.stringify({service:{loaded:true,runtime:{status:state,pid},command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='suspend')return JSON.stringify({status:'ready',suspensionId:'fence_fixture'});if(argv[1]==='stop'){assert.deepEqual(argv,['gateway','stop','--force','--json']);assert.equal(intent,'stopped');state='stopped';pid=0;return '{}';}if(argv[1]==='start'){assert.equal(intent,'running');state='running';pid=101;return '{}';}if(argv[0]==='doctor'){doctorCalls++;return argv.includes('--json')?'{}':'';}throw Error('unexpected_command');};
  const executor=createNativeExecutor({run,callGateway:async()=>({agents:[{id:'main'}]}),stateDir:dir,configPath:file,readDesiredState:async()=>intent,saveDesiredState:async value=>{intent=value;}});
  assert.equal((await executor({operation:'gateway_stop',params:{}})).managerIndependent,true);assert.equal(intent,'stopped');
  await assert.rejects(executor({operation:'doctor_repair',params:{}}),/gateway_intentionally_stopped/);assert.equal(doctorCalls,0);
@@ -126,4 +126,13 @@ test('a failed readback after plugin mutation reports completed command with unk
  const dir=await mkdtemp(path.join(tmpdir(),'native-plugin-readback-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');let writes=0;
  const run=argv=>{if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}}});if(argv[1]==='enable'){writes++;return 'Enabled';}throw Error('readback unavailable');};
  const execute=createNativeExecutor({run,stateDir:dir,configPath,callGateway:async()=>{throw Error('unexpected_rpc');}});const result=await execute({operation:'plugin_enable',params:{pluginId:'fixture'}});assert.equal(writes,1);assert.equal(result.nativeCommandCompleted,true);assert.equal(result.verified,false);assert.equal(result.readbackAvailable,false);assert.equal(result.status,'native_command_completed_pending_readback');
+});
+
+
+test('noninteractive stop acknowledgement cannot bypass native busy fencing or accept caller force',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-stop-busy-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=path.join(dir,'openclaw.json');await writeFile(file,'{}');let writes=0,stopCalls=0;
+ const run=argv=>{if(argv[1]==='status')return JSON.stringify({service:{loaded:true,runtime:{status:'running',pid:123},command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:file}}});if(argv[1]==='suspend')return JSON.stringify({status:'busy'});if(argv[1]==='stop'){stopCalls++;throw Error('must_not_stop');}throw Error('unexpected_command');};
+ const executor=createNativeExecutor({run,callGateway:async()=>({serving:{port:29744}}),stateDir:dir,configPath:file,saveDesiredState:async()=>{writes++;}});
+ await assert.rejects(executor({operation:'gateway_stop',params:{}}),/host_activation_busy/);assert.equal(stopCalls,0);assert.equal(writes,0);
+ await assert.rejects(executor({operation:'gateway_stop',params:{force:true}}),/invalid_runtime_params/);assert.equal(stopCalls,0);assert.equal(writes,0);
 });
