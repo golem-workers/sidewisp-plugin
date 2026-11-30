@@ -10,7 +10,7 @@ export function registerNativeManagementTool(api,{stateDir,endpoint,enable=enabl
   async execute(_id,input){
    if(!input||typeof input.enabled!=='boolean'||Object.keys(input).join(',')!=='enabled')return {isError:true,content:[{type:'text',text:'{"error":"invalid_management_input"}'}]};
    try{const result=await enable({stateDir,endpoint,enabled:input.enabled,probeRun:async(cmd,argv,options)=>(await probe(cmd,argv,options)).stdout});return {content:[{type:'text',text:JSON.stringify(result)}],details:result};}
-   catch(error){return {isError:true,content:[{type:'text',text:JSON.stringify({error:['native_management_preflight_timeout','native_authorization_required','native_gateway_target_unverified','native_tls_owner_action_required'].includes(error.message)?error.message:'native_management_setup_required',nextAction:'Check active profile, current approved plugin release, existing connection and independent user manager locally. If the existing native device needs admin authorization, approve it through the native owner flow and retry. No native permissions are bypassed.'})}]};}
+   catch(error){return {isError:true,content:[{type:'text',text:JSON.stringify({error:['execution_timeout','native_management_preflight_timeout','native_authorization_required','native_gateway_target_unverified','native_tls_owner_action_required'].includes(error.message)?error.message:'native_management_setup_required',nextAction:'Check active profile, current approved plugin release, existing connection and independent user manager locally. If the existing native device needs admin authorization, approve it through the native owner flow and retry. No native permissions are bypassed.'})}]};}
   },
  }:null,{name:'sidewisp_enable_management'});
 }

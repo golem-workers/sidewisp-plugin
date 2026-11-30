@@ -33,5 +33,5 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  const args=process.argv.slice(2);if(args.length!==2||!['--enable','--disable'].includes(args[1]))throw Error('USAGE_ENDPOINT_ENABLE_OR_DISABLE_REQUIRED');
  enableNativeManagement({stateDir:process.env.OPENCLAW_STATE_DIR,endpoint:args[0],enabled:args[1]==='--enable'})
   .then(result=>console.log(JSON.stringify(result)))
-  .catch(error=>{console.error(JSON.stringify({error:error.message==='native_management_preflight_timeout'?error.message:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;});
+  .catch(error=>{console.error(JSON.stringify({error:['native_management_preflight_timeout','execution_timeout'].includes(error.message)?error.message:'native_management_setup_failed',nextAction:'Check the exact active managed OpenClaw profile and existing Sidewisp connection locally. No credentials are printed.'}));process.exitCode=1;});
 }

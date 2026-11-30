@@ -46,3 +46,21 @@ test('a slow native write gets a bounded budget and timeout never becomes a retr
  await assert.rejects(client.request('agents.create',{name:'fixture'}),error=>error.message==='execution_interrupted'&&!error.message.includes('private'));
  assert.equal(writes,1);await client.stopAndWait();
 });
+
+
+test('slow hello may complete after ten seconds but still requires the existing admin grant',async t=>{
+ const f=await fixture(t);const {GatewayClient:Base}=await f.args.loadSdk();class SlowHello extends Base{start(){}}
+ t.mock.timers.enable({apis:['setTimeout']});const {connectBoundNativeGateway}=await import('../src/remediation/native-gateway-client.js');
+ const pending=connectBoundNativeGateway({...f.args,loadSdk:async()=>({GatewayClient:SlowHello})});
+ await new Promise(resolve=>setImmediate(resolve));assert.ok(f.options);t.mock.timers.tick(12000);
+ f.options.onHelloOk({auth:{method:'device-token',role:'operator',scopes:['operator.read','operator.admin']},features:{methods:['agents.list']}});
+ const client=await pending;assert.equal((await client.request('agents.list',{})).method,'agents.list');await client.stopAndWait();
+});
+
+test('missing hello is a bounded connection timeout, never evidence of denied authority',async t=>{
+ const f=await fixture(t);const {GatewayClient:Base}=await f.args.loadSdk();class Silent extends Base{start(){}}
+ t.mock.timers.enable({apis:['setTimeout']});const {connectBoundNativeGateway}=await import('../src/remediation/native-gateway-client.js');
+ const pending=connectBoundNativeGateway({...f.args,loadSdk:async()=>({GatewayClient:Silent})});
+ const rejected=assert.rejects(pending,error=>error.message==='execution_timeout');
+ await new Promise(resolve=>setImmediate(resolve));assert.ok(f.options);t.mock.timers.tick(60000);await rejected;assert.ok(f.stops>0);
+});
