@@ -20,7 +20,7 @@ for(const fail of [false,true])test(`persistent MCP installer preserves unrelate
   }
   assert.equal(cmd,'codex');assert.equal(opts.env.CODEX_HOME,codexHome);
   if(args[1]==='add'){fs.writeFileSync(config,previous+'\n[mcp_servers.'+args[2]+']\nurl = "'+args[4]+'"\n');return '';}
-  const text=fs.readFileSync(config,'utf8'),helper=JSON.parse(text.match(/^http_headers_helper = (.+)$/m)[1]);return JSON.stringify({transport:{url:'https://api.sidewisp.com/mcp',http_headers_helper:helper}});
+  const text=fs.readFileSync(config,'utf8'),helper=JSON.parse(text.match(/^http_headers_helper = (.+)$/m)[1]);return JSON.stringify({transport:{url:'https://api.sidewisp.com/mcp',http_headers_helper:'<redacted>'}});
  };
  const issued={workspaceId:'fixture',secret,key:{id:'mcp_key_fixture',scopes:['monitoring.read'],expiresAt:new Date(Date.now()+86400000).toISOString()}};
  const action=()=>installPersistentMcp({endpoint:'https://api.sidewisp.com',stateDir,codexHome,issued,execute,verify:async input=>{assert.equal(input.secret,secret);if(fail)throw Error(secret);verified=true;}});

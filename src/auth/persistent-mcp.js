@@ -72,7 +72,8 @@ export async function installPersistentMcp({endpoint,stateDir,issued,codexHome=p
  if(previous)await atomic(path.join(directory,'previous-config.encrypted'),execute(systemd,['encrypt','--with-key=host','--name='+credentialName+'-config','-','-'],{input:previous,encoding:null}));
  await atomic(config,text.slice(0,start)+section+text.slice(end));
  const registered=JSON.parse(execute('codex',['mcp','get',name,'--json'],{env:{...process.env,CODEX_HOME:codexHome}}));
- if(registered.transport?.url!==new URL('/mcp',origin).href||registered.transport?.http_headers_helper!==helper||registered.transport?.bearer_token_env_var)throw Error('codex_persistent_mcp_unsupported');
+ if(registered.transport?.url!==new URL('/mcp',origin).href||!registered.transport?.http_headers_helper||registered.transport?.bearer_token_env_var)throw Error('codex_persistent_mcp_unsupported');
+ if(!(await fs.readFile(config,'utf8')).includes(section))throw Error('codex_persistent_mcp_unsupported');
  if(typeof verify!=='function')throw Error('mcp_connection_verification_required');
  await verify({endpoint,secret:issued.secret,workspaceId:issued.workspaceId});
  await atomic(metadata,JSON.stringify({schema:'sidewisp.persistent-mcp.v1',endpoint,client:'codex',serverName:name,keyId:issued.key.id,expiresAt:issued.key.expiresAt,scopes:issued.key.scopes,helper,encryptedCredential:encrypted})+'\n');
