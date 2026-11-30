@@ -289,4 +289,4 @@ for supported settings, restart/rollback semantics, host consent and verificatio
 
 ## Native management through MCP
 
-Plugin0.2.97 extends the existing independent Linux manager with native agents, files, config, models, cron, sessions, plugins, repair, lifecycle and encrypted provider login. Explicit local owner opt-in and existing native authority are required. See [native management](docs/NATIVE_MANAGEMENT.md). Unit fixtures alone do not establish real Gateway acceptance.
+Plugin0.2.98 extends the existing independent Linux manager with native agents, files, config, models, cron, sessions, plugins, repair, lifecycle and encrypted provider login. Explicit local owner opt-in and existing native authority are required. See [native management](docs/NATIVE_MANAGEMENT.md). Unit fixtures alone do not establish real Gateway acceptance.

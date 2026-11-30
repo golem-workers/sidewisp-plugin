@@ -6,7 +6,7 @@ MCP now controls two distinct resources: Sidewisp installation records and the n
 
 Use prepare_agent_connection and get_connection_release. A host-authorized AI uses the exact approved SHA256-verified release and the existing preparation/sidewisp_connect flow on the intended machine. Wait for first server-accepted telemetry. The host owner then calls local sidewisp_enable_management {enabled:true}, or runs scripts/enable-native-management.mjs EXACT_SIDEWISP_ORIGIN --enable from that verified release in the existing explicit OPENCLAW_STATE_DIR/OPENCLAW_CONFIG_PATH environment.
 
-This explicitly upgrades the existing independent user update manager to plugin0.2.97; it does not install a second lifecycle daemon, grant SSH access, create a new Gateway identity, or broaden existing MCP keys. Monitoring by itself stays non-executing. Linux systemd-user/autostart and matching managed service ownership are required. Local disable stops admitting native work; key revocation stops new dispatch/confirmation. The old remoteRemediation option remains independent for legacy six-field incident plans.
+This explicitly upgrades the existing independent user update manager to plugin0.2.98; it does not install a second lifecycle daemon, grant SSH access, create a new Gateway identity, or broaden existing MCP keys. Monitoring by itself stays non-executing. Linux systemd-user/autostart and matching managed service ownership are required. Local disable stops admitting native work; key revocation stops new dispatch/confirmation. The old remoteRemediation option remains independent for legacy six-field incident plans.
 
 ## MCP use
 
@@ -49,3 +49,5 @@ Regular management RPCs require full native authority and exact host binding, bu
 Native SDK requests have a bounded five-minute budget; slow agent creation includes workspace/database preparation. CLIENT_TIMEOUT means execution_interrupted, never evidence of no write: native handlers can finish after client timeout. Read actual state before any new command, never replay the mutation automatically.
 
 Explicit MCP gateway_stop prepares and verifies the native ready suspension, then acknowledges the CLI's noninteractive confirmation with its fixed --force flag. In the supported native CLI this flag only allows noninteractive stop; native selected-service preflight remains authoritative. It does not kill the process, remove leases, bypass busy work, or expose a caller-supplied force option.
+
+Plugin reload uses the port from the verified managed service profile, so the independent manager can reload Sidewisp when its own Gateway RPC failed to register. The normal native reload gates still apply. Disabling, uninstalling or replacing the Sidewisp binding remains protected. A completed CLI command alone does not establish successful runtime recovery; verify the native binding and fresh telemetry afterward.

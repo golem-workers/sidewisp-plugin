@@ -136,3 +136,19 @@ test('noninteractive stop acknowledgement cannot bypass native busy fencing or a
  await assert.rejects(executor({operation:'gateway_stop',params:{}}),/host_activation_busy/);assert.equal(stopCalls,0);assert.equal(writes,0);
  await assert.rejects(executor({operation:'gateway_stop',params:{force:true}}),/invalid_runtime_params/);assert.equal(stopCalls,0);assert.equal(writes,0);
 });
+
+test('plugin reload recovers an unavailable collector using the exact managed port and native refusal gates',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'native-reload-'));t.after(()=>rm(dir,{recursive:true,force:true}));const configPath=path.join(dir,'openclaw.json');await writeFile(configPath,'{}');const calls=[];let port=19411,rejectReload=false,rpcCalls=0;
+ const run=(argv,options)=>{calls.push({argv,options});if(argv[0]==='gateway')return JSON.stringify({service:{loaded:true,command:{environment:{OPENCLAW_STATE_DIR:dir}}},config:{daemon:{path:configPath}},gateway:{port}});if(argv[1]==='reload'){if(rejectReload)throw Error('native_busy');return JSON.stringify({ok:true});}if(argv[1]==='list')return JSON.stringify({plugins:[{id:'sidewisp',status:'loaded'}]});throw Error('unexpected_command');};
+ const execute=createNativeExecutor({run,callGateway:async()=>{rpcCalls++;throw Error('unknown method sidewisp.status');},stateDir:dir,configPath});
+ const result=await execute({operation:'plugin_reload',params:{pluginId:'sidewisp'}});assert.equal(result.nativeCommandCompleted,undefined);assert.equal(result.verified,false);assert.equal(result.plugin.status,'loaded');assert.equal(rpcCalls,0);
+ const reloads=()=>calls.filter(c=>c.argv[1]==='reload');assert.deepEqual(reloads()[0],{argv:['plugins','reload','sidewisp','--json'],options:{gatewayPort:19411}});
+ rejectReload=true;await assert.rejects(execute({operation:'plugin_reload',params:{pluginId:'sidewisp'}}),/native_busy/);assert.equal(reloads().length,2);
+ port=undefined;await assert.rejects(execute({operation:'plugin_reload',params:{pluginId:'sidewisp'}}),/native_gateway_target_unverified/);assert.equal(reloads().length,2);
+ const {validateRuntimeOperation}=await import('../src/remediation/native-catalog.js');
+ for(const pluginId of ['sidewisp','Sidewisp','SIDEWISP']){
+  assert.equal(validateRuntimeOperation('plugin_reload',{pluginId}).operation,'plugin_reload');
+  for(const operation of ['plugin_disable','plugin_enable','plugin_uninstall'])assert.throws(()=>validateRuntimeOperation(operation,{pluginId,...(operation==='plugin_uninstall'?{confirm:true,keepFiles:true}:{})}),/binding_protected/);
+ }
+ assert.throws(()=>validateRuntimeOperation('plugin_reload',{pluginId:'sidewisp',force:true}));
+});

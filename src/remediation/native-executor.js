@@ -182,7 +182,13 @@ export function createNativeExecutor({run:runNative,callGateway,stateDir,configP
         // --force acknowledges only the caller's typed uninstall confirmation;
         // native owner, lease/drain and storage checks are still authoritative.
         await run(['plugins','uninstall',target.owner,'--force',...(params.keepFiles?['--keep-files']:[])]);
-      }else if(action==='reload'){const serving=await rpc('sidewisp.status');boundPort=serving.serving?.port??boundPort;await run(['plugins','reload',params.pluginId,'--json']);}
+      }else if(action==='reload'){
+        // Reload is also the recovery path when this collector failed to load.
+        // Use the exact managed profile's port; never depend on its own RPC.
+        if(!Number.isSafeInteger(boundPort)||boundPort<1||boundPort>65535)throw Error('native_gateway_target_unverified');
+        const reloaded=json(await run(['plugins','reload',params.pluginId,'--json']));
+        if(reloaded?.ok===false||reloaded?.success===false||reloaded?.error)throw Error('native_operation_rejected');
+      }
       else await run(action==='install'?['plugins','install','npm:'+params.packageSpec]:['plugins',action,params.pluginId]);
       let rows,found;
       try{const inventory=json(await run(['plugins','list','--json']));rows=inventory.plugins??inventory.items;if(!Array.isArray(rows))throw Error('native_verification_failed');found=rows.find(plugin=>plugin.id?.toLowerCase()===params.pluginId.toLowerCase());}

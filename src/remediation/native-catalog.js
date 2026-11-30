@@ -94,7 +94,7 @@ export function validateRuntimeOperation(operation, params = {}) {
     }else{
       if(operation==='plugin_uninstall'){keys(params,['pluginId','confirm','keepFiles'],['pluginId','confirm','keepFiles']);if(params.confirm!==true||typeof params.keepFiles!=='boolean')throw new TypeError('runtime_plugin_confirmation_required');}
       else keys(params,['pluginId'],['pluginId']);
-      if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||params.pluginId.toLowerCase()==='sidewisp')throw new TypeError('runtime_management_binding_protected');
+      if(typeof params.pluginId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(params.pluginId)||(params.pluginId.toLowerCase()==='sidewisp'&&operation!=='plugin_reload'))throw new TypeError('runtime_management_binding_protected');
     }
   }
   if(operation==='plugins_list'){keys(params,['limit','offset']);if(params.limit!==undefined&&(!Number.isSafeInteger(params.limit)||params.limit<1||params.limit>100)||params.offset!==undefined&&(!Number.isSafeInteger(params.offset)||params.offset<0||params.offset>10000))throw new TypeError('invalid_runtime_params');}
