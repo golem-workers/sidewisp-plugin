@@ -5,3 +5,15 @@ for(const version of ['2026.10.1','2026.11.0','2027.1.1'])test(`native capabilit
 test('a newer version with missing ownership capability is rejected for its actual missing capability',()=>{const f=fixture('2026.10.1');try{fs.writeFileSync(path.join(f.runtime,'dist/services-native.mjs'),'missing ownership');assert.throws(()=>stageRuntimeCompanion(f),/runtime_capability_missing_services_/);}finally{f.cleanup();}});
 
 test('native preparation finalizes its journal on a fresh profile without requiring binary staging',()=>{const f=fixture('2026.10.1');try{const prepared=stageRuntimeCompanion(f);finalizeRuntimeCompanion({...f,prepared});const result=JSON.parse(fs.readFileSync(path.join(f.stateDir,'sidewisp/runtime-companion-4013/result.json')));assert.equal(result.phase,'completed');assert.equal(result.native,true);assert.equal(result.changed,false);}finally{f.cleanup();}});
+
+
+test('current split native registration is accepted without the retired internal factory',()=>{
+ const f=fixture('2026.11.12');try{
+  fs.writeFileSync(path.join(f.runtime,'dist/registry-native.mjs'),'registerAgentEventSubscription');
+  const loader=path.join(f.runtime,'dist/loader-runtime-load-current.mjs');
+  fs.writeFileSync(loader,'registerAgentEventSubscription registerService');
+  const result=stageRuntimeCompanion(f);assert.equal(result.native,true);assert.equal(result.changed,false);assert.equal(result.activationRequired,false);
+  assert.ok(Object.hasOwn(result.hashes,'dist/loader-runtime-load-current.mjs'));assert.equal(fs.existsSync(path.join(f.stateDir,'sidewisp')),false);
+  fs.writeFileSync(loader,'registerAgentEventSubscription');assert.throws(()=>stageRuntimeCompanion(f),/runtime_capability_missing_registry_/);
+ }finally{f.cleanup();}
+});

@@ -17,11 +17,12 @@ export {resolveManagedRuntime} from './managed-runtime.js';
 export function inspectNativeRuntime(runtime,pkg=JSON.parse(readFileSync(path.join(runtime,'package.json'),'utf8'))) {
  const dist=path.join(runtime,'dist'),names=readdirSync(dist),hashes={};
  const requireSource=(prefix,markers)=>{
-  for(const name of names.filter(n=>n.startsWith(prefix)&&n.endsWith('.mjs'))){
+  const prefixes=Array.isArray(prefix)?prefix:[prefix];
+  for(const name of names.filter(n=>prefixes.some(p=>n.startsWith(p))&&n.endsWith('.mjs'))){
    const source=readFileSync(path.join(dist,name),'utf8');
    if(markers.every(marker=>source.includes(marker))){hashes['dist/'+name]=hash(source);return;}
   }
-  throw Error('runtime_capability_missing_'+prefix.replaceAll('-','_'));
+  throw Error('runtime_capability_missing_'+prefixes[0].replaceAll('-','_'));
  };
  for(const key of ['plugin-entry','agent-runtime','config-mutation']) {
   const exported=pkg.exports?.['./plugin-sdk/'+key];
@@ -30,7 +31,10 @@ export function inspectNativeRuntime(runtime,pkg=JSON.parse(readFileSync(path.jo
  }
  requireSource('services-',['withPluginServiceScheduler','runOutsideOperatorToolGatewayAuthority','retainConsumer','lease']);
  requireSource('hooks-',['reply_dispatch','message_sent','before_dispatch']);
- requireSource('registry-',['registerAgentEventSubscription','registerService','createPluginApi']);
+ // Current native cores split registration into the runtime loader and no
+ // longer expose the internal createPluginApi factory name. Check the actual
+ // event/service registration pair, retaining all ownership/delivery checks.
+ requireSource(['registry-','loader-runtime-load-'],['registerAgentEventSubscription','registerService']);
  requireSource('delivery-',['runMessageSent','sessionKeyForInternalHooks']);
  return {changed:false,activationRequired:false,native:true,version:pkg.version,hashes};
 }
