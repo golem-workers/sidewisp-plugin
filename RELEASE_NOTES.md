@@ -1,3 +1,7 @@
+## 0.2.99
+
+Validate the persisted native lifecycle intent before updating the independent manager. A stale installation binding or corrupt intent now refuses owner enable without installer side effects; a matching stopped intent remains unchanged. Existing owner authorization remains required.
+
 ## 0.2.86 — bounded collector startup recovery
 
 - Retry allowlisted transient collector initialization failures after cleaning up partially started components, with a 5–60 second backoff and one active attempt. Recovery does not restart Gateway or alter credentials, permissions, binding or settings.
