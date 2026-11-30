@@ -58,7 +58,7 @@ import {
 import { adoptInstalledManager } from '../../update/manager-adoption.js';
 import { createUpdateScheduler } from "../../update/scheduler.js";
 
-const VERSION = "0.2.94";
+const VERSION = "0.2.95";
 const HOOK_EVENT_SOURCE = "openclaw-hooks";
 
 export default definePluginEntry({

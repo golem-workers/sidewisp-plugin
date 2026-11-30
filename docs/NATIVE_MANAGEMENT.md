@@ -6,7 +6,7 @@ MCP now controls two distinct resources: Sidewisp installation records and the n
 
 Use prepare_agent_connection and get_connection_release. A host-authorized AI uses the exact approved SHA256-verified release and the existing preparation/sidewisp_connect flow on the intended machine. Wait for first server-accepted telemetry. The host owner then calls local sidewisp_enable_management {enabled:true}, or runs scripts/enable-native-management.mjs EXACT_SIDEWISP_ORIGIN --enable from that verified release in the existing explicit OPENCLAW_STATE_DIR/OPENCLAW_CONFIG_PATH environment.
 
-This explicitly upgrades the existing independent user update manager to plugin0.2.94; it does not install a second lifecycle daemon, grant SSH access, create a new Gateway identity, or broaden existing MCP keys. Monitoring by itself stays non-executing. Linux systemd-user/autostart and matching managed service ownership are required. Local disable stops admitting native work; key revocation stops new dispatch/confirmation. The old remoteRemediation option remains independent for legacy six-field incident plans.
+This explicitly upgrades the existing independent user update manager to plugin0.2.95; it does not install a second lifecycle daemon, grant SSH access, create a new Gateway identity, or broaden existing MCP keys. Monitoring by itself stays non-executing. Linux systemd-user/autostart and matching managed service ownership are required. Local disable stops admitting native work; key revocation stops new dispatch/confirmation. The old remoteRemediation option remains independent for legacy six-field incident plans.
 
 ## MCP use
 
@@ -45,3 +45,5 @@ The initiating AI generates a temporary RSA3072 keypair privately using scripts/
 Local unit/HTTP fixtures are not a real native Gateway acceptance test. Record exact Git SHA, Linux/PG tests and actual OpenClaw results in the release acceptance report before declaring the candidate deployed/ready. Production, store releases, existing user agents/plans/keys must remain unchanged during synthetic testing.
 
 Regular management RPCs require full native authority and exact host binding, but do not require a healthy collector: diagnosis and lifecycle repair must work when monitoring reports ready:false. Initial owner enable still requires a ready, correctly bound collector. Missing/throwing status or mismatched identity always refuses execution.
+
+Native SDK requests have a bounded five-minute budget; slow agent creation includes workspace/database preparation. CLIENT_TIMEOUT means execution_interrupted, never evidence of no write: native handlers can finish after client timeout. Read actual state before any new command, never replay the mutation automatically.

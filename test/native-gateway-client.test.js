@@ -30,3 +30,19 @@ test('degraded collector health permits bound recovery but initial enable and ev
  class FailedStatus extends Base{async request(){throw Error('status_unavailable');}}
  const old=f.stops;await assert.rejects(connectBoundNativeGateway({...f.args,loadSdk:async()=>({GatewayClient:FailedStatus})}),/status_unavailable/);assert.ok(f.stops>old);
 });
+
+
+test('a slow native write gets a bounded budget and timeout never becomes a retry',async t=>{
+ const f=await fixture(t);const {GatewayClient:Base}=await f.args.loadSdk();let writes=0;
+ class SlowWrite extends Base{async request(method,params,options){
+  if(method==='agents.create'){
+   writes++;assert.ok(options.timeoutMs>=145009,'measured native creation must fit the request budget');assert.ok(options.timeoutMs<900000,'request stays bounded inside cloud admission lifetime');
+   throw Object.assign(Error('private native diagnostic'),{code:'CLIENT_TIMEOUT',requestSent:true,method,timeoutMs:options.timeoutMs});
+  }
+  return super.request(method,params,options);
+ }}
+ const {connectBoundNativeGateway}=await import('../src/remediation/native-gateway-client.js');
+ const client=await connectBoundNativeGateway({...f.args,loadSdk:async()=>({GatewayClient:SlowWrite})});
+ await assert.rejects(client.request('agents.create',{name:'fixture'}),error=>error.message==='execution_interrupted'&&!error.message.includes('private'));
+ assert.equal(writes,1);await client.stopAndWait();
+});
